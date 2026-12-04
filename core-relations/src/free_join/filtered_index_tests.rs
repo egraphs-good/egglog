@@ -222,6 +222,8 @@ fn filtered_catalog_reuses_indexes_and_refreshes_after_mutation() {
                 let mut fixture = Fixture::new(arity, keep_payload);
                 fixture.run(1, 120);
                 assert_eq!(fixture.refresh_counts(), [1]);
+                // A different wide timestamp window clips the same predicate
+                // index rather than keying a new catalog entry or refreshing.
                 fixture.run(3, 121);
                 assert_eq!(fixture.refresh_counts(), [1]);
 

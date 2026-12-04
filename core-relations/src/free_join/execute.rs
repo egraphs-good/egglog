@@ -684,9 +684,17 @@ impl<'a, 'state, 'exec> JoinState<'a, 'state, 'exec> {
         Some(subset)
     }
 
-    /// Separate reusable fast predicates from dense header ranges. The latter
-    /// often change every seminaive round, so retaining them in catalog keys
-    /// would repeatedly build indexes and accumulate entries indefinitely.
+    /// Choose the persistent index, if any, that serves a sparse root.
+    ///
+    /// Fast predicates on ordinary columns, such as `subsumed = false`, select
+    /// a stable fraction of the table, so they form the catalog key and the
+    /// index is refreshed incrementally as the table grows. Bounds on the sort
+    /// column (the seminaive timestamp constraints) are never part of the key:
+    /// they change every round, so keying on them would build an index per
+    /// round that is never reused. They fold into one dense row range that
+    /// clips each probe result instead, so every round of a rule reuses the
+    /// same predicate index. Narrow ranges (at most half the table) skip the
+    /// catalog and stay on the dynamic path, as dense roots do.
     fn filtered_root_catalog(
         &self,
         table_id: TableId,
