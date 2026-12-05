@@ -478,8 +478,13 @@ impl<'db> ExecutionStateSeed<'db, '_> {
     }
 }
 
-/// A basic wrapper around an map from table id to a mutation buffer for that table that also
-/// tracks if a table has been modified.
+/// Buffers staged writes by table and marks modified tables for the next merge.
+///
+/// Rule actions often stage many consecutive writes to the same table, for
+/// example one insert per match. Remembering the last notified table lets those
+/// writes skip the shared notification list's vector lookup and read guard.
+/// A shared generation invalidates this cache if a database snapshot resets
+/// the notification list while this buffer is still alive.
 struct MutationBuffers<'a> {
     notify_list: &'a NotificationList<TableId>,
     last_notified: Option<TableId>,
@@ -499,8 +504,6 @@ impl Clone for MutationBuffers<'_> {
 
 impl<'a> MutationBuffers<'a> {
     fn notify_once(&mut self, table: TableId) {
-        // Database snapshots share the notification list and may reset it while
-        // this buffer is alive. Re-notify after a reset, even for the same table.
         let generation = self.notify_list.generation();
         if self.last_notified != Some(table) || self.notification_generation != generation {
             self.notify_list.notify(table);
