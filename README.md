@@ -45,11 +45,13 @@ cargo run --release
 The standard mode processes an input file:
 
 ```
-cargo run --release [-f fact-directory] [--to-dot] [--to-svg] [-j --threads <THREADS>] <files.egg>
+cargo run --release [-f fact-directory] [--to-json] [--to-dot] [--to-svg] [-j --threads <THREADS>] <files.egg>
 ```
 
 * The `--to-dot` command will save a graphviz dot file at the end of the program, replacing the `.egg` extension with `.dot`.
 * The `--to-svg`, which requires [Graphviz to be installed](https://graphviz.org/download/), will save a graphviz svg file at the end of the program, replacing the `.egg` extension with `.svg`.
+* The `--to-json` command will save the serialized e-graph as JSON, replacing the `.egg` extension with `.json`.
+* The serialized outputs hold the whole e-graph by default. `--max-functions` and `--max-calls-per-function` limit all of them, which keeps Graphviz layout fast on large e-graphs.
 * Set `RUST_LOG=INFO` to see more logging messages, as we use [env-logger](https://docs.rs/env_logger/latest/env_logger/) defaulting to `warn`.
 * The `-j` option specifies the number of threads to use for parallel execution. The default value is `1`, which runs everything in a single thread. Passing `0` will use the maximum inferred parallelism available on the current system.
 

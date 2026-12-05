@@ -60,7 +60,7 @@ graphs: $(patsubst %.egg,%.svg,$(filter-out $(wildcard tests/repro-*.egg),$(wild
 json: $(patsubst %.egg,%.json,$(filter-out $(wildcard tests/repro-*.egg),$(wildcard tests/*.egg)))
 
 %.svg: %.egg
-	cargo run --release -- --to-dot --to-svg  $^
+	cargo run --release -- --to-dot --to-svg --max-functions 40 --max-calls-per-function 40 $^
 
 %.json: %.egg
 	cargo run --release -- --to-json $^
