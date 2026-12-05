@@ -1,0 +1,115 @@
+; Issue #865: primitive call inside an atom using a variable bound by a later primitive equality
+(sort U)
+(constructor F (i64) U)
+
+(F 11)
+(F 12)
+
+(rule
+    (
+        (= a (F (+ k 1)))
+        (= k (* 5 2))
+    )
+    ((union a (F 0)))
+)
+
+(run 1)
+(check (= (F 11) (F 0)))
+(fail (check (= (F 12) (F 0))))
+
+; Chained reverse primitive bindings, nested primitives, and repeated input variable
+(constructor G (i64) U)
+(G 26)
+(G 27)
+
+(rule
+    (
+        (= a (G (+ k k)))
+        (= k (+ m 3))
+        (= m (* n 2))
+        (= n (+ 2 3))
+    )
+    ((union a (G 0)))
+)
+
+(run 1)
+(check (= (G 26) (G 0)))
+(fail (check (= (G 27) (G 0))))
+
+; Multi-argument diamond dependencies
+(constructor H (i64) U)
+(H 18)
+(H 19)
+
+(rule
+    (
+        (= a (H (+ x y)))
+        (= x (* z 2))
+        (= y (+ z 3))
+        (= z (+ 1 4))
+    )
+    ((union a (H 0)))
+)
+
+(run 1)
+(check (= (H 18) (H 0)))
+(fail (check (= (H 19) (H 0))))
+
+; Table-grounded variable feeding a primitive chain across multiple relations
+(relation R1 (i64 i64))
+(relation R2 (i64 i64))
+(relation R3 (i64 i64))
+(relation R4 (i64 i64))
+(relation Out (i64 i64))
+
+(R1 1 2)
+(R2 2 3)
+(R3 3 10)
+(R4 10 21)
+(R4 10 22)
+
+(rule
+    (
+        (R4 d (+ k 1))
+        (= k (* c 2))
+        (R3 b c)
+        (R2 a b)
+        (R1 x a)
+        (= c d)
+    )
+    ((Out x k))
+)
+
+(run 1)
+(check (Out 1 20))
+
+; Zero-table-atom rule with out-of-order primitive bindings
+(relation ZeroAtomOut (i64))
+(rule
+    (
+        (= z (+ y 1))
+        (= y (* x 2))
+        (= x (+ 2 3))
+    )
+    ((ZeroAtomOut z))
+)
+
+(run 1)
+(check (ZeroAtomOut 11))
+
+; Multiple primitives constraining the same variable, including a self-referential check
+(relation MultiOut (i64))
+(rule
+    (
+        (= y (+ x 1))
+        (= x (* x 1))
+        (= x (* 5 2))
+    )
+    ((MultiOut y))
+)
+
+(run 1)
+(check (MultiOut 11))
+
+; Out-of-order primitive binding in check
+(check (= a (F (+ p 1))) (= p (* 5 2)))
