@@ -1,0 +1,15 @@
+---
+source: tests/files.rs
+assertion_line: 88
+expression: snapshot_content_across_treatments
+---
+((F 3)
+ (G 3)
+ (H 3)
+ (MultiOut 1)
+ (Out 1)
+ (R1 1)
+ (R2 1)
+ (R3 1)
+ (R4 2)
+ (ZeroAtomOut 1))

@@ -575,6 +575,11 @@ impl RuleBuilder<'_, '_> {
         // Generate an id for our actions and slot them in.
         let used_vars = SmallVec::from_iter(var_info.iter().filter_map(|(v, info)| {
             if info.used_in_rhs && !info.defined_in_rhs {
+                assert!(
+                    !info.occurrences.is_empty(),
+                    "variable {v:?} ({:?}) is used in rule actions without being bound by the query or a prior action",
+                    info.name
+                );
                 Some(v)
             } else {
                 None
