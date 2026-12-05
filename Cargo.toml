@@ -112,6 +112,10 @@ name = "files"
 harness = false
 required-features = ["bin"]
 
+[[test]]
+name = "cli_serialize"
+required-features = ["bin"]
+
 [[bin]]
 name = "egglog"
 path = "src/main.rs"

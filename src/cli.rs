@@ -6,6 +6,9 @@ use env_logger::Env;
 use std::path::PathBuf;
 use std::str::FromStr;
 
+/// Node count above which `--to-svg` warns that Graphviz layout will be slow.
+const SVG_SLOW_NODES: usize = 1000;
+
 #[derive(Debug, Parser)]
 #[command(version = env!("FULL_VERSION"), about = env!("CARGO_PKG_DESCRIPTION"))]
 struct Args {
@@ -45,12 +48,12 @@ struct Args {
     /// Splits the serialized egraph into primitives and non-primitives
     #[clap(long)]
     serialize_split_primitive_outputs: bool,
-    /// Maximum number of function nodes to render in dot/svg output
-    #[clap(long, default_value = "40")]
-    max_functions: usize,
-    /// Maximum number of calls per function to render in dot/svg output
-    #[clap(long, default_value = "40")]
-    max_calls_per_function: usize,
+    /// Maximum number of functions to keep in the JSON, dot, and SVG output (unlimited by default)
+    #[clap(long)]
+    max_functions: Option<usize>,
+    /// Maximum number of calls per function to keep in the JSON, dot, and SVG output (unlimited by default)
+    #[clap(long)]
+    max_calls_per_function: Option<usize>,
     /// Number of times to inline leaves
     #[clap(long, default_value = "0")]
     serialize_n_inline_leaves: usize,
@@ -145,8 +148,8 @@ pub fn cli(mut egraph: EGraph) {
 
             if args.to_json || args.to_dot || args.to_svg {
                 let serialized_output = egraph.serialize(SerializeConfig {
-                    max_functions: Some(args.max_functions),
-                    max_calls_per_function: Some(args.max_calls_per_function),
+                    max_functions: args.max_functions,
+                    max_calls_per_function: args.max_calls_per_function,
                     ..SerializeConfig::default()
                 });
                 if !serialized_output.is_complete() {
@@ -180,6 +183,12 @@ pub fn cli(mut egraph: EGraph) {
                     }
                 }
                 if args.to_svg {
+                    let n_nodes = serialized.nodes.len();
+                    if n_nodes > SVG_SLOW_NODES {
+                        log::warn!(
+                            "Laying out {n_nodes} nodes as SVG may take a long time. Pass --max-functions and --max-calls-per-function to render a smaller graph."
+                        );
+                    }
                     let svg_path = serialize_filename.with_extension("svg");
                     if let Err(e) = serialized.to_svg_file(svg_path.clone()) {
                         log::error!(
