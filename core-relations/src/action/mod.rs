@@ -478,10 +478,17 @@ impl<'db> ExecutionStateSeed<'db, '_> {
     }
 }
 
-/// A basic wrapper around an map from table id to a mutation buffer for that table that also
-/// tracks if a table has been modified.
+/// Buffers staged writes by table and marks modified tables for the next merge.
+///
+/// Rule actions often stage many consecutive writes to the same table, for
+/// example one insert per match. Remembering the last notified table lets those
+/// writes skip the shared notification list's vector lookup and read guard.
+/// A shared generation invalidates this cache if a database snapshot resets
+/// the notification list while this buffer is still alive.
 struct MutationBuffers<'a> {
     notify_list: &'a NotificationList<TableId>,
+    last_notified: Option<TableId>,
+    notification_generation: usize,
     buffers: DenseIdMap<TableId, Box<dyn MutationBuffer>>,
 }
 
@@ -496,6 +503,15 @@ impl Clone for MutationBuffers<'_> {
 }
 
 impl<'a> MutationBuffers<'a> {
+    fn notify_once(&mut self, table: TableId) {
+        let generation = self.notify_list.generation();
+        if self.last_notified != Some(table) || self.notification_generation != generation {
+            self.notify_list.notify(table);
+            self.last_notified = Some(table);
+            self.notification_generation = generation;
+        }
+    }
+
     fn new(
         notify_list: &'a NotificationList<TableId>,
         buffers: DenseIdMap<TableId, Box<dyn MutationBuffer>>,
@@ -503,6 +519,8 @@ impl<'a> MutationBuffers<'a> {
         MutationBuffers {
             notify_list,
             buffers,
+            last_notified: None,
+            notification_generation: notify_list.generation(),
         }
     }
     fn lazy_init(&mut self, table_id: TableId, f: impl FnOnce() -> Box<dyn MutationBuffer>) {
@@ -510,12 +528,12 @@ impl<'a> MutationBuffers<'a> {
     }
     fn stage_insert(&mut self, table_id: TableId, row: &[Value]) {
         self.buffers[table_id].stage_insert(row);
-        self.notify_list.notify(table_id);
+        self.notify_once(table_id);
     }
 
     fn stage_remove(&mut self, table_id: TableId, key: &[Value]) {
         self.buffers[table_id].stage_remove(key);
-        self.notify_list.notify(table_id);
+        self.notify_once(table_id);
     }
 }
 
@@ -643,7 +661,7 @@ impl<'a> ExecutionState<'a> {
         let (subset, slow) = if let Some(subset) = table_info.table.fast_subset(&constraint) {
             (subset, Vec::new())
         } else if cacheable {
-            let index = get_column_index_from_tableinfo(table_info, col);
+            let index = get_column_index_from_tableinfo(table_info, col, &[]);
             let subset = match index.get().unwrap().get_subset(&value) {
                 Some(subset) => with_pool_set(|ps| subset.to_owned(&ps.get_pool())),
                 // No rows hold this key.
