@@ -539,10 +539,7 @@ impl EGraph {
     }
 
     /// Enable the term-encoding pipeline on an existing `EGraph`.
-    ///
-    /// Call this after registering custom sorts, primitives, and commands, but
-    /// before running any commands.
-    pub fn with_term_encoding_enabled(mut self) -> Self {
+    pub(crate) fn with_term_encoding_enabled(mut self) -> Self {
         self.proof_state.original_typechecking = Some(Box::new(self.clone()));
         self
     }
