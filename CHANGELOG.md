@@ -25,6 +25,8 @@
 
 - Escape quotes and backslashes in printed rule names and panic messages, and print command paths as string literals, so the generated syntax round-trips through the parser.
 
+- Make `EGraph::with_proofs_enabled` and `EGraph::with_term_encoding_enabled` public (previously CLI-only), so embedders such as the web demo can turn on proofs for an e-graph with custom extensions registered.
+
 ## [3.0.0] - 2026-08-18
 
 ### Breaking changes
