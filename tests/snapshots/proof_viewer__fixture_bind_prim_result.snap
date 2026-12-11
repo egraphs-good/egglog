@@ -1,0 +1,7 @@
+---
+source: tests/proof_viewer.rs
+expression: "serde_json::to_string_pretty(&proofs).unwrap()"
+---
+[
+  "(Rule\n  (= (Strings \"found\" \"hello world\") (Strings \"found\" \"hello world\"))\n  (name \"r1\")\n  (premises\n    (Fiat (= (Strings \"hello\" \"world\") (Strings \"hello\" \"world\")))\n    (Fiat (= \"hello world\" \"hello world\")))\n  (substitution (a \"hello\") (res \"hello world\") (b \"world\")))\n"
+]

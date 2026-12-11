@@ -1908,7 +1908,7 @@ impl EGraph {
                 return command.update(self, &exprs);
             }
 
-            ResolvedNCommand::ProveExists(span, resolved_call) => {
+            ResolvedNCommand::ProveExists(span, resolved_call, html) => {
                 let mut instrument = ProofInstrumentor { egraph: self };
                 let (proof_store, proof_id) =
                     instrument
@@ -1917,6 +1917,15 @@ impl EGraph {
                             span: span.clone(),
                             error,
                         })?;
+                if let Some(file) = html {
+                    let mut filename = self.fact_directory.clone().unwrap_or_default();
+                    filename.push(file.as_str());
+                    let page =
+                        proofs::proof_viewer::proof_html(&proof_store.proof_to_string(proof_id));
+                    std::fs::write(&filename, page)
+                        .map_err(|e| Error::IoError(filename.clone(), e, span.clone()))?;
+                    log::info!("Wrote proof to '{}'.", filename.display());
+                }
                 return Ok(vec![CommandOutput::ProveExists {
                     proof_store,
                     proof_id,

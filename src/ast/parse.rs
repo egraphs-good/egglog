@@ -727,12 +727,33 @@ impl Parser {
                 span,
                 map_fallible(tail, self, Self::parse_fact)?,
             )],
+            "prove-html" => match tail {
+                [file, facts @ ..] => vec![Command::ProveHtml(
+                    span,
+                    file.expect_string("file name")?,
+                    map_fallible(facts, self, Self::parse_fact)?,
+                )],
+                _ => return error!(span, "usage: (prove-html \"<filename>\" <fact>*)"),
+            },
             "prove-exists" => match tail {
                 [constructor] => vec![Command::ProveExists(
                     span,
                     constructor.expect_atom("constructor name")?,
+                    None,
                 )],
-                _ => return error!(span, "usage: (prove-exists <constructor>)"),
+                [constructor, Sexp::Atom(o, _), file] if o == ":html" => {
+                    vec![Command::ProveExists(
+                        span,
+                        constructor.expect_atom("constructor name")?,
+                        Some(file.expect_string("file name")?),
+                    )]
+                }
+                _ => {
+                    return error!(
+                        span,
+                        "usages: (prove-exists <constructor>)\n(prove-exists <constructor> :html \"<filename>\")"
+                    );
+                }
             },
             "push" => match tail {
                 [] => vec![Command::Push(1)],

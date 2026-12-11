@@ -1,0 +1,7 @@
+---
+source: tests/proof_viewer.rs
+expression: "serde_json::to_string_pretty(&proofs).unwrap()"
+---
+[
+  "(Fiat (= (R 2) (R 2)))\n"
+]

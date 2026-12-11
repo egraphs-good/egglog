@@ -20,6 +20,15 @@ jobs:
           tool: nextest,cargo-insta
       - uses: Swatinem/rust-cache@v2
       - run: make test
+  proof-viewer:
+    if: github.event_name != 'issue_comment'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: make test-proof-viewer
   # Build the library the way downstream crates consume it: no default
   # features (so `clap`/`clap_derive` are absent). This guards against
   # relying on another crate to unify a `syn` feature onto ours — the bug
