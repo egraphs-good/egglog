@@ -539,19 +539,19 @@ impl EGraph {
     }
 
     /// Enable the term-encoding pipeline on an existing `EGraph`.
-    ///
-    /// This method is to support the current CLI implementation with egglog-experimental (https://github.com/egraphs-good/egglog/issues/768)
-    #[cfg(feature = "bin")]
     pub(crate) fn with_term_encoding_enabled(mut self) -> Self {
         self.proof_state.original_typechecking = Some(Box::new(self.clone()));
         self
     }
 
-    /// Enable proof generation on this e-graph.
-    /// TODO proofs should be turned on during creation of the e-graph, not afterwards.
-    /// This method is to support the current CLI implementation with egglog-experimental (https://github.com/egraphs-good/egglog/issues/768)
-    #[cfg(feature = "bin")]
-    pub(crate) fn with_proofs_enabled(mut self) -> Self {
+    /// Enable proof generation on an existing `EGraph`.
+    ///
+    /// Call this after registering custom sorts, primitives, and commands, but
+    /// before running any commands.
+    ///
+    /// TODO proofs should be turned on during creation of the e-graph, not afterwards
+    /// (<https://github.com/egraphs-good/egglog/issues/768>).
+    pub fn with_proofs_enabled(mut self) -> Self {
         self = self.with_term_encoding_enabled();
         self.proof_state.proofs_enabled = true;
         self

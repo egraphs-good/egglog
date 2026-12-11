@@ -17,7 +17,8 @@ struct Run {
 }
 
 impl Run {
-    /// Tests in the proofs directory require proofs to run successfully.
+    /// Tests in a `proofs` directory (`tests/proofs/`, `tests/web-demo/proofs/`)
+    /// require proofs to run successfully.
     fn requires_proofs(&self) -> bool {
         self.path.parent().unwrap().ends_with("proofs")
     }
