@@ -1,0 +1,7 @@
+---
+source: tests/proof_viewer.rs
+expression: "serde_json::to_string_pretty(&proofs).unwrap()"
+---
+[
+  "(let prf\n  (Sym\n      (= (Add 2 3) (Add 3 2))\n      (Rule\n        (= (Add 3 2) (Add 2 3))\n        (name \"rw1\")\n        (premises (Fiat (= (Add 2 3) (Add 2 3))))\n        (substitution (a 2) (b 3)))))\n(Trans\n  (= (Add 2 3) (Num 5))\n  prf\n  (Sym\n    (= (Add 3 2) (Num 5))\n    (Rule\n      (= (Num 5) (Add 3 2))\n      (name \"rw2\")\n      (premises prf (Fiat (= () ())))\n      (substitution (a 3) (b 2)))))\n"
+]

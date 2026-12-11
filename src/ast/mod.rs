@@ -138,7 +138,9 @@ where
         Option<String>,
         PrintFunctionMode,
     ),
-    ProveExists(Span, Head),
+    /// Proves that a constructor term exists, optionally writing the proof to an
+    /// HTML file (see [`GenericCommand::ProveHtml`]).
+    ProveExists(Span, Head, Option<String>),
     PrintSize(Span, Option<String>),
     Output {
         span: Span,
@@ -225,8 +227,8 @@ where
             GenericNCommand::PrintFunction(span, name, n, file, mode) => {
                 GenericCommand::PrintFunction(span.clone(), name.clone(), *n, file.clone(), *mode)
             }
-            GenericNCommand::ProveExists(span, constructor) => {
-                GenericCommand::ProveExists(span.clone(), constructor.clone())
+            GenericNCommand::ProveExists(span, constructor, html) => {
+                GenericCommand::ProveExists(span.clone(), constructor.clone(), html.clone())
             }
             GenericNCommand::PrintSize(span, name) => {
                 GenericCommand::PrintSize(span.clone(), name.clone())
@@ -902,7 +904,16 @@ where
     /// ```
     Check(Span, Vec<GenericFact<Head, Leaf>>),
     Prove(Span, Vec<GenericFact<Head, Leaf>>),
-    ProveExists(Span, Head),
+    /// Like [`Command::Prove`], but also writes the proof to the given HTML file,
+    /// rendered with egglog's interactive proof viewer.
+    ///
+    /// ```text
+    /// (prove-html "proof.html" (= $expr1 $expr2))
+    /// ```
+    ProveHtml(Span, String, Vec<GenericFact<Head, Leaf>>),
+    /// Proves that a term built by the given nullary constructor exists.
+    /// With `:html "file"`, also writes the proof to an HTML file.
+    ProveExists(Span, Head, Option<String>),
     /// Print out rows of a given function, extracting each of the elements of the function.
     /// Example:
     ///
@@ -1118,9 +1129,21 @@ where
                     write!(f, "(prove {})", ListDisplay(facts, " "))
                 }
             }
-            GenericCommand::ProveExists(_span, constructor) => {
-                write!(f, "(prove-exists {constructor})")
+            GenericCommand::ProveHtml(_span, file, facts) => {
+                write!(f, "(prove-html {}", Literal::String(file.clone()))?;
+                for fact in facts {
+                    write!(f, " {fact}")?;
+                }
+                write!(f, ")")
             }
+            GenericCommand::ProveExists(_span, constructor, html) => match html {
+                Some(file) => write!(
+                    f,
+                    "(prove-exists {constructor} :html {})",
+                    Literal::String(file.clone())
+                ),
+                None => write!(f, "(prove-exists {constructor})"),
+            },
             GenericCommand::Push(n) => write!(f, "(push {n})"),
             GenericCommand::Pop(_span, n) => write!(f, "(pop {n})"),
             GenericCommand::PrintFunction(_span, name, n, file, mode) => {
@@ -1809,8 +1832,11 @@ where
             }
             GenericCommand::Check(span, facts) => GenericCommand::Check(span, facts),
             GenericCommand::Prove(span, facts) => GenericCommand::Prove(span, facts),
-            GenericCommand::ProveExists(span, constructor) => {
-                GenericCommand::ProveExists(span, constructor)
+            GenericCommand::ProveHtml(span, file, facts) => {
+                GenericCommand::ProveHtml(span, file, facts)
+            }
+            GenericCommand::ProveExists(span, constructor, html) => {
+                GenericCommand::ProveExists(span, constructor, html)
             }
             GenericCommand::PrintFunction(span, name, n, file, mode) => {
                 GenericCommand::PrintFunction(span, fun(name), n, file, mode)
@@ -1903,6 +1929,11 @@ where
             ),
             GenericCommand::Prove(span, facts) => GenericCommand::Prove(
                 span,
+                facts.into_iter().map(|fact| fact.visit_exprs(f)).collect(),
+            ),
+            GenericCommand::ProveHtml(span, file, facts) => GenericCommand::ProveHtml(
+                span,
+                file,
                 facts.into_iter().map(|fact| fact.visit_exprs(f)).collect(),
             ),
             GenericCommand::Output { span, file, exprs } => GenericCommand::Output {
@@ -2045,8 +2076,16 @@ where
                     .map(|fact| fact.map_symbols(head, leaf))
                     .collect(),
             ),
-            GenericCommand::ProveExists(span, constructor) => {
-                GenericCommand::ProveExists(span, head(constructor))
+            GenericCommand::ProveHtml(span, file, facts) => GenericCommand::ProveHtml(
+                span,
+                file,
+                facts
+                    .into_iter()
+                    .map(|fact| fact.map_symbols(head, leaf))
+                    .collect(),
+            ),
+            GenericCommand::ProveExists(span, constructor, html) => {
+                GenericCommand::ProveExists(span, head(constructor), html)
             }
             GenericCommand::PrintFunction(span, name, n, file, mode) => {
                 GenericCommand::PrintFunction(span, name, n, file, mode)

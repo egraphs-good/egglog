@@ -1,4 +1,4 @@
-.PHONY: all test nits docs graphs rm-graphs doctest coverage insta-test fixnits nightly
+.PHONY: all test test-proof-viewer nits docs graphs rm-graphs doctest coverage insta-test fixnits nightly
 
 RUST_SRC=$(shell find . -type f -wholename '*/src/*.rs' -or -name 'Cargo.toml')
 TESTS=$(shell find tests/ -type f -name '*.egg' -not -name '*repro-*')
@@ -27,6 +27,10 @@ test: doctest
 coverage:
 	$(TEST_PROFILE_ENV) cargo llvm-cov nextest --release --workspace --lcov --output-path lcov.info
 	# Note: doctests are not included in coverage reports
+
+# Parsing and flattening tests for proof-viewer/ (needs Node 18+).
+test-proof-viewer:
+	node --test proof-viewer/test/
 
 doctest:
 	$(TEST_PROFILE_ENV) cargo test --doc --release --workspace

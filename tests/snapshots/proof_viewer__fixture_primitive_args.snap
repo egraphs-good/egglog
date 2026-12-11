@@ -1,0 +1,7 @@
+---
+source: tests/proof_viewer.rs
+expression: "serde_json::to_string_pretty(&proofs).unwrap()"
+---
+[
+  "(let t (MathU (Add (Const 5) (Const 1))))\n(Rule\n  (= t t)\n  (name\n    \"(rule ((MathU (Const a))\n       (> (+ a 1) 5))\n      ((MathU (Add (Const a) (Const 1))))\n         )\")\n  (premises (Fiat (= (MathU (Const 5)) (MathU (Const 5)))) (Fiat (= () ())))\n  (substitution (a 5)))\n"
+]

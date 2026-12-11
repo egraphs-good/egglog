@@ -1,0 +1,7 @@
+---
+source: tests/proof_viewer.rs
+expression: "serde_json::to_string_pretty(&proofs).unwrap()"
+---
+[
+  "(let t (Mul (Num 2) (Add (Var \"x\") (Num 3))))\n(let t_1 (Mul (Num 2) (Var \"x\")))\n(let t_2 (Add (Num 6) t_1))\n(let t_3 (Mul (Num 2) (Num 3)))\n(let t_4 (Add t_3 t_1))\n(let t_5 (Add t_1 t_3))\n(let t_6 (premises (Fiat (= t t))))\n(let t_7\n  (substitution\n                (c (Num 3))\n                (a (Num 2))\n                (b (Var \"x\"))\n                (@rewrite_var___1 t)))\n(let t_8\n  (premises\n          (Sym\n            (= t t_5)\n            (Rule\n              (= t_5 t)\n              (name \"(rewrite (Mul a (Add b c)) (Add (Mul a b) (Mul a c)))\")\n              t_6\n              t_7))))\n(let t_9 (substitution (a t_1) (b t_3) (@rewrite_var__ t)))\n(Trans\n  (= t t_2)\n  (Sym\n    (= t t_4)\n    (Rule (= t_4 t) (name \"(rewrite (Add a b) (Add b a))\") t_8 t_9))\n  (Congr\n    (= t_4 t_2)\n    (Rule (= t_4 t_4) (name \"(rewrite (Add a b) (Add b a))\") t_8 t_9)\n    (Rule\n      (= t_3 (Num 6))\n      (name \"(rewrite (Mul (Num a) (Num b)) (Num (* a b)))\")\n      (premises\n        (Rule\n          (= t_3 t_3)\n          (name \"(rewrite (Mul a (Add b c)) (Add (Mul a b) (Mul a c)))\")\n          t_6\n          t_7))\n      (substitution (a 2) (@rewrite_var___3 t_3) (b 3)))\n    0))\n"
+]
