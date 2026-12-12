@@ -68,9 +68,8 @@ Egglog can also be compiled to WebAssembly, see [./wasm-example](./wasm-example)
 
 ## Community extensions
 
-The community has maintained egglog extensions for IDEs. However, they are outdated at the time of writing.
-
-* [@hatoo](https://github.com/hatoo) maintains an [egglog-language extension](https://marketplace.visualstudio.com/items?itemName=hatookov.egglog-language) in VS Code (just search for "egglog" in VS Code). (Outdated)
+* Use the [Egglog language server and VS Code extension](https://github.com/egraphs-good/egglog-language-server) with Egglog 3.0+ or egglog-experimental. Install it from the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=egraphs-good.egglog) or [Open VSX](https://open-vsx.org/extension/egraphs-good/egglog). In VS Code, you can also run `code --install-extension egraphs-good.egglog`.
+* For Egglog versions before 3.0, use [@hatoo's legacy VS Code extension](https://marketplace.visualstudio.com/items?itemName=hatookov.egglog-language).
 * [@segeljakt](https://github.com/segeljakt) maintains a [Neovim plugin](https://github.com/segeljakt/tree-sitter-egg) for egglog using tree-sitter. (Outdated)
 
 ## Contributing
