@@ -16,7 +16,9 @@ renderer.
 
 ## Embedding
 
-`egglog-proof-viewer.mjs` is a dependency-free ES module:
+`egglog-proof-viewer.mjs` is a dependency-free ES module. Rust embedders get
+it from `egglog::proof::VIEWER_JS`, which always matches the proofs their egglog
+prints; serve that text as the module (or load it from a `Blob` URL).
 
 ```html
 <div id="proof"></div>

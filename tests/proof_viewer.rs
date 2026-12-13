@@ -10,9 +10,10 @@ const PROGRAM: &str = "
 (run 1)
 ";
 
-/// Snapshots the output of every `prove` in the proof examples. The proof
-/// viewer's tests parse these snapshots, so a change to how egglog prints
-/// proofs shows up here and is then checked against the viewer.
+/// Snapshots the text of every proof printed by the proof examples, one
+/// snapshot per proof. The proof viewer's tests parse these snapshots, so a
+/// change to how egglog prints proofs shows up here and is then checked
+/// against the viewer.
 #[test]
 fn proof_viewer_fixtures() {
     let mut paths: Vec<_> = glob::glob("tests/**/proofs/*.egg")
@@ -27,23 +28,17 @@ fn proof_viewer_fixtures() {
         let outputs = egraph
             .parse_and_run_program(Some(path.to_string_lossy().into_owned()), &program)
             .unwrap();
-        let proofs: Vec<String> = outputs
-            .iter()
-            .filter(|output| matches!(output, CommandOutput::ProveExists { .. }))
-            .map(|output| output.to_string())
-            .collect();
-        if proofs.is_empty() {
-            continue;
-        }
         let stem = path
             .file_stem()
             .unwrap()
             .to_string_lossy()
             .replace('-', "_");
-        insta::assert_snapshot!(
-            format!("fixture_{stem}"),
-            serde_json::to_string_pretty(&proofs).unwrap()
-        );
+        let proofs = outputs
+            .iter()
+            .filter(|output| matches!(output, CommandOutput::ProveExists { .. }));
+        for (i, proof) in proofs.enumerate() {
+            insta::assert_snapshot!(format!("fixture_{stem}_{}", i + 1), proof.to_string());
+        }
     }
 }
 
@@ -74,8 +69,12 @@ fn prove_html_writes_proof_page() {
 
     let page = std::fs::read_to_string(dir.join("proof.html")).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
-    assert!(page.contains("export function mount"));
-    assert!(page.contains(&serde_json::to_string(&proof_text).unwrap()));
+    assert!(page.contains(egglog::proof::VIEWER_JS));
+    let escaped = proof_text
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    assert!(page.contains(&escaped));
 }
 
 #[test]

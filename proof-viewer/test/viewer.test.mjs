@@ -13,16 +13,17 @@ import { fileURLToPath } from "node:url";
 import { flatten, parseProof, subproofs, termToString } from "../egglog-proof-viewer.mjs";
 
 const snapshots = join(dirname(fileURLToPath(import.meta.url)), "../../tests/snapshots");
-const PREFIX = "proof_viewer__fixture_";
 
-/** Proof texts from the insta snapshots, keyed by example name. */
+/** Proof texts from the insta snapshots (one proof each), grouped by example name. */
 function fixtures() {
   const result = new Map();
   for (const file of readdirSync(snapshots).sort()) {
-    if (!file.startsWith(PREFIX) || !file.endsWith(".snap")) continue;
+    const match = file.match(/^proof_viewer__fixture_(.+)_(\d+)\.snap$/);
+    if (!match) continue;
     // An insta snapshot is a `---`-delimited header followed by the contents.
-    const contents = readFileSync(join(snapshots, file), "utf8").split(/^---$/m).slice(2).join("---");
-    result.set(file.slice(PREFIX.length, -".snap".length), JSON.parse(contents));
+    const proof = readFileSync(join(snapshots, file), "utf8").split(/^---$/m).slice(2).join("---");
+    if (!result.has(match[1])) result.set(match[1], []);
+    result.get(match[1]).push(proof);
   }
   return result;
 }

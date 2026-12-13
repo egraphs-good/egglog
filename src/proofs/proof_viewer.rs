@@ -1,8 +1,9 @@
-//! Standalone HTML pages for `prove-html`, rendered with the proof viewer in
-//! `proof-viewer/egglog-proof-viewer.mjs`.
+//! egglog's proof viewer, and the standalone pages `prove-html` writes with it.
 
-/// The proof viewer module, inlined into each page.
-const PROOF_VIEWER_JS: &str = include_str!("../../proof-viewer/egglog-proof-viewer.mjs");
+/// The proof viewer: a dependency-free ES module whose `mount(element, proofText,
+/// { renderTerm })` renders the text printed by a `prove` command. It matches
+/// this version of egglog's proof format. See `proof-viewer/README.md`.
+pub const VIEWER_JS: &str = include_str!("../../proof-viewer/egglog-proof-viewer.mjs");
 
 const PAGE_HEAD: &str = r#"<!DOCTYPE html>
 <html lang="en">
@@ -18,13 +19,15 @@ const PAGE_HEAD: &str = r#"<!DOCTYPE html>
 <body>
 <h1>egglog proof</h1>
 <div id="proof"></div>
-<details><summary>Proof text</summary><pre id="proof-text"></pre></details>
+<details><summary>Proof text</summary><pre id="proof-text">
+"#;
+
+const PAGE_MIDDLE: &str = r#"</pre></details>
 <script type="module">
 "#;
 
-const PAGE_TAIL: &str = r#";
-document.getElementById("proof-text").textContent = proofText;
-mount("proof", proofText);
+const PAGE_TAIL: &str = r#"
+mount("proof", document.getElementById("proof-text").textContent);
 </script>
 </body>
 </html>
@@ -33,20 +36,13 @@ mount("proof", proofText);
 /// A self-contained HTML page that renders `proof_text`, the output of a
 /// `prove` command, with the default term renderer.
 pub(crate) fn proof_html(proof_text: &str) -> String {
-    // A JSON string is a valid JavaScript string literal. Escaping `<` keeps
-    // the proof text from closing the surrounding script tag.
-    let proof_literal = serde_json::to_string(proof_text)
-        .expect("strings serialize to JSON")
-        .replace('<', "\\u003c");
-    let mut page = String::with_capacity(
-        PAGE_HEAD.len() + PROOF_VIEWER_JS.len() + proof_literal.len() + PAGE_TAIL.len() + 32,
-    );
-    page.push_str(PAGE_HEAD);
-    page.push_str(PROOF_VIEWER_JS);
-    page.push_str("\nconst proofText = ");
-    page.push_str(&proof_literal);
-    page.push_str(PAGE_TAIL);
-    page
+    // The proof text goes in a <pre> as escaped HTML; the page reads it back
+    // from there. (The parser drops the newline that starts PAGE_HEAD's <pre>.)
+    let escaped = proof_text
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    [PAGE_HEAD, &escaped, PAGE_MIDDLE, VIEWER_JS, PAGE_TAIL].concat()
 }
 
 #[cfg(test)]
@@ -55,12 +51,13 @@ mod tests {
 
     #[test]
     fn viewer_can_be_inlined_in_a_script_tag() {
-        assert!(!PROOF_VIEWER_JS.contains("</script"));
+        assert!(!VIEWER_JS.contains("</script"));
     }
 
     #[test]
-    fn proof_text_cannot_close_the_script_tag() {
-        let page = proof_html("(Fiat (= \"</script>\" \"</script>\"))");
+    fn proof_text_is_escaped() {
+        let page = proof_html("(Fiat (= \"</script>&\" \"</script>&\"))");
         assert_eq!(page.matches("</script>").count(), 1);
+        assert!(page.contains("(Fiat (= \"&lt;/script&gt;&amp;\" \"&lt;/script&gt;&amp;\"))"));
     }
 }
