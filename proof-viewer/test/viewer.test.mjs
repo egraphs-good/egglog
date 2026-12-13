@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { flatten, parseProof, subproofs, termToString } from "../egglog-proof-viewer.mjs";
+import { chainItems, flatten, isReflexive, parseProof, ruleShape, stepCount, subproofs, termToString } from "../egglog-proof-viewer.mjs";
 
 const snapshots = join(dirname(fileURLToPath(import.meta.url)), "../../tests/snapshots");
 
@@ -42,23 +42,23 @@ function allProofs(root) {
   return queue;
 }
 
+const show = (chain) => chain.terms.map(termToString);
+
 test("fixtures exist", () => {
   assert.ok(fixtures().size >= 5);
 });
 
-test("every fixture parses and every sub-proof flattens into a connected chain", () => {
+test("every sub-proof of every fixture flattens into a connected chain", () => {
   for (const [name, proofs] of fixtures()) {
     for (const text of proofs) {
-      const root = parseProof(text);
       const labels = new Set();
-      for (const proof of allProofs(root)) {
+      for (const proof of allProofs(parseProof(text))) {
         if (proof.kind === "Eval") continue;
         const chain = flatten(proof);
         assert.ok(chain.connected, `${name}: ${proof.kind} proof does not connect`);
         assert.equal(chain.terms[0].key, proof.lhs.key, name);
         assert.equal(chain.terms.at(-1).key, proof.rhs.key, name);
-        assert.equal(chain.steps.length + 1, chain.terms.length, name);
-        if (["Rule", "Fiat", "Merge"].includes(proof.kind)) assert.ok(proof.label, `${name}: unlabelled ${proof.kind}`);
+        assert.equal(BigInt(chain.steps.length), stepCount(proof), name);
         if (proof.label) {
           assert.ok(!labels.has(proof.label), `${name}: duplicate label ${proof.label}`);
           labels.add(proof.label);
@@ -68,41 +68,57 @@ test("every fixture parses and every sub-proof flattens into a connected chain",
   }
 });
 
-test("eqsat-basic: two top-level rewrites, the second under congruence", () => {
+test("eqsat-basic: the premise a rule matched through is a nested chain before it", () => {
   const [text] = fixtures().get("eqsat_basic_proof");
   const chain = flatten(parseProof(text));
-  assert.deepEqual(chain.terms.map(termToString), [
+  assert.deepEqual(show(chain), [
     '(Mul (Num 2) (Add (Var "x") (Num 3)))',
+    '(Add (Mul (Num 2) (Var "x")) (Mul (Num 2) (Num 3)))',
     '(Add (Mul (Num 2) (Num 3)) (Mul (Num 2) (Var "x")))',
     '(Add (Num 6) (Mul (Num 2) (Var "x")))',
   ]);
   assert.deepEqual(
-    chain.steps.map((s) => s.path),
-    [[], [0]],
+    chain.steps.map((s) => s.proof.name),
+    [
+      "(rewrite (Mul a (Add b c)) (Add (Mul a b) (Mul a c)))",
+      "(rewrite (Add a b) (Add b a))",
+      "(rewrite (Mul (Num a) (Num b)) (Num (* a b)))",
+    ],
   );
+  // Every rewrite applies left to right, to the subterm at `path`.
   assert.deepEqual(
-    chain.steps.map((s) => s.backwards),
-    [true, false],
+    chain.steps.map((s) => [s.direction, s.path]),
+    [
+      [1, []],
+      [1, []],
+      [1, [0]],
+    ],
   );
-  assert.equal(chain.steps[0].proof.name, "(rewrite (Add a b) (Add b a))");
-  // The congruence's base proves that the term exists.
-  assert.equal(chain.notes[1].length, 1);
+  // Distributivity is the premise that lets commutativity match.
+  const [nesting] = chain.steps[0].nesting;
+  assert.equal(nesting.rule, chain.steps[1].proof);
+  assert.equal(nesting.proof.label, "P1");
+  assert.deepEqual(
+    chain.steps.slice(1).map((s) => s.nesting.length),
+    [0, 0],
+  );
+  // The rule step rewrote exactly the term its pattern matched.
+  assert.equal(termToString(chain.steps[1].redex), '(Add (Mul (Num 2) (Var "x")) (Mul (Num 2) (Num 3)))');
 });
 
-test("path: an existence proof has no steps, just its derivation", () => {
+test("path: a proof that a fact holds is a derivation, not a chain", () => {
   const [text] = fixtures().get("path_proof");
   const root = parseProof(text);
-  const chain = flatten(root);
-  assert.equal(chain.steps.length, 0);
-  assert.deepEqual(chain.notes[0], [root]);
-  assert.equal(root.label, "P1");
+  assert.ok(isReflexive(root));
+  assert.equal(flatten(root).steps.length, 0);
+  assert.equal(root.label, undefined);
   assert.deepEqual(
-    root.premises.map((p) => p.label),
-    ["P2", "P3"],
+    root.premises.map((p) => `${p.label} ${termToString(p.lhs)}`),
+    ["P1 (path 1 3)", "P2 (edge 3 4)"],
   );
   assert.deepEqual(
-    root.substitution.map((e) => `${e.variable}=${termToString(e.term)}`),
-    ["z=4", "x=1", "y=3"],
+    root.premises[0].premises.map((p) => p.label),
+    ["P3", "P4"],
   );
 });
 
@@ -112,11 +128,7 @@ test("container-set-collapse: congruence into a container, then normalization", 
   assert.equal(root.name, "@prove_exists_rule");
   const transitive = root.premises.find((p) => p.kind === "Trans");
   const chain = flatten(transitive.right);
-  assert.deepEqual(chain.terms.map(termToString), [
-    "(Holds (set-of (A) (B)))",
-    "(Holds (set-of (A) (A)))",
-    "(Holds (set-of (A)))",
-  ]);
+  assert.deepEqual(show(chain), ["(Holds (set-of (A) (B)))", "(Holds (set-of (A) (A)))", "(Holds (set-of (A)))"]);
   assert.deepEqual(
     chain.steps.map((s) => s.path),
     [[0, 1], [0]],
@@ -130,7 +142,34 @@ test("shared sub-proofs are one object with one label", () => {
   const sym = root.left;
   const premise = root.right.inner.premises[0];
   assert.equal(sym, premise);
-  assert.equal(sym.uses, 2);
+  assert.ok(sym.label);
+});
+
+test("a rule's other premises are its conditions", () => {
+  const proof = parseProof(`
+    (let ab (Fiat (= (A) (B))))
+    (let lo (Fiat (= (Lo (A)) (Lo (A)))))
+    (Rule (= (A) (C)) (name "(rule ((= x (B)) (Lo x)) ((union x (C))))")
+      (premises ab lo)
+      (substitution (x (A))))`);
+  const shape = ruleShape(proof);
+  assert.equal(shape.before.proof.kind, "Fiat");
+  assert.deepEqual(
+    shape.conditions.map((q) => termToString(q.lhs)),
+    ["(Lo (A))"],
+  );
+  assert.deepEqual(show(flatten(proof)), ["(A)", "(B)", "(C)"]);
+});
+
+test("a premise about the rule's result side comes after the step", () => {
+  const proof = parseProof(`
+    (Rule (= (X) (Y)) (name "r")
+      (premises (Fiat (= (Y) (F (X)))))
+      (substitution))`);
+  const chain = flatten(proof);
+  assert.deepEqual(show(chain), ["(X)", "(F (X))", "(Y)"]);
+  assert.equal(chain.steps[0].direction, -1);
+  assert.equal(chain.steps[1].nesting.length, 1);
 });
 
 test("literals", () => {
@@ -149,11 +188,12 @@ test("symmetry reverses a chain and flips each step", () => {
   const proof = parseProof(`
     (let p (Trans (= (A) (C)) (Fiat (= (A) (B))) (Fiat (= (B) (C)))))
     (Sym (= (C) (A)) p)`);
-  const chain = flatten(proof);
-  assert.deepEqual(chain.terms.map(termToString), ["(C)", "(B)", "(A)"]);
+  assert.deepEqual(show(flatten(proof)), ["(C)", "(B)", "(A)"]);
+  const rule = parseProof(`
+    (Sym (= (Y) (X)) (Rule (= (X) (Y)) (name "r") (premises (Fiat (= (X) (X)))) (substitution)))`);
   assert.deepEqual(
-    chain.steps.map((s) => s.backwards),
-    [true, true],
+    flatten(rule).steps.map((s) => s.direction),
+    [-1],
   );
 });
 
@@ -164,8 +204,48 @@ test("nested congruence lifts steps to the full term", () => {
       (Congr (= (G (A)) (G (B))) (Fiat (= (G (A)) (G (A)))) (Fiat (= (A) (B))) 0)
       0)`);
   const chain = flatten(proof);
-  assert.deepEqual(chain.terms.map(termToString), ["(F (G (A)))", "(F (G (B)))"]);
+  assert.deepEqual(show(chain), ["(F (G (A)))", "(F (G (B)))"]);
   assert.deepEqual(chain.steps[0].path, [0, 0]);
+});
+
+// A chain of `n` given equalities (A 0) = (A 1) = ... = (A n), nested the way
+// egglog's union-find nests `Trans`.
+function longChain(n) {
+  const lines = ["(let p0 (Fiat (= (A 0) (A 1))))"];
+  for (let i = 1; i < n; i++) {
+    lines.push(`(let p${i} (Trans (= (A 0) (A ${i + 1})) p${i - 1} (Fiat (= (A ${i}) (A ${i + 1})))))`);
+  }
+  lines.push(`p${n - 1}`);
+  return lines.join("\n");
+}
+
+test("deeply nested proofs parse and flatten without overflowing the stack", () => {
+  const proof = parseProof(longChain(100000));
+  assert.equal(stepCount(proof), 100000n);
+  const chain = flatten(proof);
+  assert.ok(chain.connected);
+  assert.equal(termToString(chain.terms.at(-1)), "(A 100000)");
+});
+
+test("chains are generated lazily, however large the shared proof unfolds", () => {
+  // Each level uses the one below three times, so the chain has 3^60 steps.
+  const lines = ["(let p0 (Fiat (= (A) (B))))"];
+  for (let i = 1; i <= 60; i++) {
+    lines.push(`(let q${i} (Sym (= (B) (A)) p${i - 1}))`);
+    lines.push(`(let p${i} (Trans (= (A) (B)) p${i - 1} (Trans (= (B) (B)) q${i} p${i - 1})))`);
+  }
+  lines.push("p60");
+  const proof = parseProof(lines.join("\n"));
+  assert.equal(stepCount(proof), 3n ** 60n);
+  const items = chainItems(proof);
+  const first = Array.from({ length: 5 }, () => items.next().value);
+  assert.deepEqual(
+    first.map((s) => termToString(s.to)),
+    ["(B)", "(A)", "(B)", "(A)", "(B)"],
+  );
+  const { steps, truncated } = flatten(proof, { limit: 1000 });
+  assert.ok(truncated);
+  assert.equal(steps.length, 1000);
 });
 
 test("malformed input is rejected", () => {
