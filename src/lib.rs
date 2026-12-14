@@ -53,9 +53,10 @@ use numeric_id::DenseIdMap;
 use prelude::*;
 pub use proofs::proof_encoding_helpers::{file_supports_proofs, program_supports_proofs};
 
-/// Read-only proof reconstruction API.
+/// Read-only proof reconstruction API, and the proof viewer.
 pub mod proof {
     pub use crate::proofs::proof_format::{Justification, Proof, ProofId, ProofStore, Proposition};
+    pub use crate::proofs::proof_viewer::VIEWER_JS;
 }
 use scheduler::{SchedulerId, SchedulerRecord};
 pub use serialize::{SerializeConfig, SerializeOutput, SerializedNode};

@@ -21,8 +21,11 @@ nightly:
 	nightly/.venv/bin/pip install -q -r scripts/requirements.txt
 	nightly/.venv/bin/python scripts/nightly_bench.py
 
+# Every test, including the proof viewer's JavaScript tests (needs Node 18+),
+# which read the proof snapshots that `tests/proof_viewer.rs` checks.
 test: doctest
 	$(TEST_PROFILE_ENV) cargo insta test --test-runner nextest --release --workspace  --unreferenced reject
+	node --test proof-viewer/test/*.test.mjs
 
 coverage:
 	$(TEST_PROFILE_ENV) cargo llvm-cov nextest --release --workspace --lcov --output-path lcov.info
