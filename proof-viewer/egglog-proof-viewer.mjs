@@ -886,7 +886,7 @@ const STYLE = `
 .epv-name { cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; color: #2563eb; }
 .epv-row { display: grid; grid-template-columns: 1.5em minmax(0, 1fr); gap: 0.75em; align-items: baseline; padding: 1px 4px; }
 .epv-hint[aria-expanded] { cursor: pointer; }
-.epv-hint[aria-expanded]:hover, .epv-node > summary:hover { background: rgba(127, 127, 127, 0.1); }
+.epv-hint[aria-expanded]:hover, .epv-node > summary:hover, .epv-premise > summary:hover { background: rgba(127, 127, 127, 0.1); }
 .epv-rel { opacity: 0.6; text-align: center; }
 .epv-why { font-size: 0.85em; overflow-wrap: anywhere; }
 .epv-why::before { content: ""; display: inline-block; width: 1.4em; opacity: 0.75; }
@@ -896,11 +896,16 @@ const STYLE = `
 .epv-binding-var { font-weight: 600; color: #7c3aed; }
 .epv-instantiated { display: block; margin: 2px 0; }
 .epv-steps { opacity: 0.75; }
-.epv-matched { padding-left: calc(4px + 1.2em); }
+.epv-matched { padding-left: 2.25em; }
 .epv-group-body { margin-left: 0.75em; padding-left: 0.5em; border-left: 2px solid rgba(127, 127, 127, 0.3); }
 .epv-label { display: inline-block; font-size: 0.75em; padding: 0 4px; margin-right: 6px; border: 1px solid rgba(127, 127, 127, 0.5); border-radius: 3px; opacity: 0.8; }
 .epv-body { margin: 2px 0 8px 2em; padding-left: 0.75em; border-left: 2px solid rgba(127, 127, 127, 0.3); }
 .epv-node > summary, .epv-premise > summary { cursor: pointer; padding: 1px 4px; }
+:is(.epv-node, .epv-premise, .epv-subst) > summary { list-style: none; }
+:is(.epv-node, .epv-premise, .epv-subst) > summary::-webkit-details-marker { display: none; }
+:is(.epv-node, .epv-premise, .epv-subst) > summary::before, .epv-line::before { content: ""; display: inline-block; width: 1.4em; font-size: 0.85em; opacity: 0.75; }
+:is(.epv-node, .epv-premise, .epv-subst) > summary::before { content: "\\25B8"; }
+:is(.epv-node, .epv-premise, .epv-subst)[open] > summary::before { content: "\\25BE"; }
 .epv-line { padding: 1px 4px; }
 .epv-muted { opacity: 0.7; }
 .epv-error { color: #c00; }
@@ -1041,13 +1046,15 @@ function svg(tag, attrs) {
   return el;
 }
 
-// While `hint` is pointed at or focused, an arrow from the subterm its step
-// rewrote (`segmentEl`'s term above) to what that became (in `toRow`).
+// While `hint` is pointed at or focused and its step is closed, an arrow from
+// the subterm the step rewrote (`segmentEl`'s term above) to what that became
+// (in `toRow`). Opening or closing the step redraws it.
 function arrowOnHover(hint, segmentEl, toRow) {
   const hide = () => hint.closest(".epv-chain")?.querySelector(":scope > .epv-arrow")?.remove();
   const show = () => {
     hide();
     const chain = hint.closest(".epv-chain");
+    if (hint.getAttribute("aria-expanded") === "true") return;
     const a = segmentEl.epvFromRow?.querySelector(".epv-from");
     const b = toRow.hidden ? null : toRow.querySelector(".epv-to");
     if (!chain || !a || !b) return;
@@ -1065,6 +1072,9 @@ function arrowOnHover(hint, segmentEl, toRow) {
     chain.append(arrow);
   };
   for (const [event, action] of [["pointerenter", show], ["pointerleave", hide], ["focus", show], ["blur", hide]]) hint.addEventListener(event, action);
+  const redraw = () => (hint.matches(":hover, :focus") ? show() : hide());
+  hint.addEventListener("click", redraw);
+  hint.addEventListener("keydown", (e) => (e.key === "Enter" || e.key === " ") && redraw());
 }
 
 // A label for a shared sub-proof, the same wherever it appears.
@@ -1246,7 +1256,7 @@ function stepDetails(ctx, item, shownConditions) {
   if (p.kind === "Rule") {
     const conditions = shownConditions ? [] : ruleShape(p).conditions;
     if (conditions.length > 0) {
-      body.append(h("div", { class: "epv-muted" }, "why the rule applies:"));
+      body.append(h("div", { class: "epv-muted" }, "also matched:"));
       for (const q of conditions) body.append(factView(ctx, q));
     }
     const substitution = substitutionView(ctx, p);
@@ -1436,16 +1446,18 @@ function factView(ctx, p, { open, mark = () => [], prefix } = {}) {
     const leaf = existenceLeaf(p);
     return leaf ? derivationView(ctx, leaf, { open, mark, prefix }) : h("div", { class: "epv-line" }, prefix, renderTerm(ctx, p.lhs, mark(p.lhs)));
   }
-  const summary = h(
-    "summary",
-    {},
+  const content = [
     prefix && h("span", { class: "epv-muted" }, prefix),
     labelBadge(ctx, p),
     renderTerm(ctx, p.lhs, mark(p.lhs)),
     " = ",
     renderTerm(ctx, p.rhs, mark(p.rhs)),
     h("span", { class: "epv-muted" }, ` — ${equalityReason(p)}`),
-  );
+  ];
+  // One step with nothing more to show, such as a fact added at top level.
+  const only = stepCount(p) === 1n ? flatten(p).steps[0]?.proof : null;
+  if (only && only.kind !== "Rule" && only.kind !== "Merge") return h("div", { class: "epv-line" }, ...content);
+  const summary = h("summary", {}, ...content);
   return lazyDetails({ class: "epv-premise" }, summary, () => h("div", { class: "epv-body" }, chainView(ctx, p)), open);
 }
 

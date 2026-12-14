@@ -24,8 +24,8 @@ An interactive view of the proofs printed by egglog's `prove` command.
   otherwise one argument per line. In a term too big for one line, long
   subterms that egglog's printer named with `let` (because they are repeated)
   are shown by that name; click a name to see the subterm.
-- **Steps** expand to why the rule applies (its other conditions, each with
-  its proof) and its substitution: the rule with each variable replaced by
+- **Steps** expand to the other facts the rule's query matched, each with how
+  it holds, and the substitution: the rule with each variable replaced by
   `variable: term`.
 - **Facts** (a relation holding, or a term existing) are a derivation tree.
 
