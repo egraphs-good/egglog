@@ -1,6 +1,178 @@
-<!-- demo moved to seperate repo https://gist.github.com/domenic/1f286d415559b56d725bee51a62c24a7 -->
-<!DOCTYPE html>
-<meta charset="utf-8" />
-<title>Redirecting to https://egraphs-good.github.io/egglog-demo/</title>
-<meta http-equiv="refresh" content="0; URL=https://egraphs-good.github.io/egglog-demo/" />
-<link rel="canonical" href="https://egraphs-good.github.io/egglog-demo/" />
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>egglog — Equality saturation and Datalog</title>
+  <meta name="description" content="egglog is a language that combines the benefits of equality saturation and datalog. It can be used for analysis, optimization, and synthesis of programs. It is the successor to the popular rust library egg.">
+  <link rel="canonical" href="https://egraphs-good.github.io/egglog/">
+  <link rel="icon" href="egg.svg" type="image/svg+xml">
+  <link rel="stylesheet" id="visualizer-style" onerror="this.remove()"
+        href="https://cdn.jsdelivr.net/npm/egraph-visualizer@2.3.0/dist/style.css">
+  <link rel="stylesheet" href="main.css">
+</head>
+
+<body>
+  <header>
+    <h1><img src="egg.svg" alt="" width="35" height="44"> egglog</h1>
+    <nav>
+      <a href="https://egraphs-good.github.io/egglog-demo/">Web Demo</a>
+      <a href="https://egraphs-good.github.io/egglog-tutorial/">Tutorial</a>
+      <a href="https://egglog-python.readthedocs.io/latest/">Python</a>
+      <a href="docs/egglog/">Rust</a>
+      <a href="https://github.com/egraphs-good/egglog">GitHub</a>
+      <a href="https://egraphs.zulipchat.com/#narrow/stream/375765-egglog">Zulip</a>
+    </nav>
+  </header>
+
+  <main>
+    <p><strong>egglog</strong> is a language that combines the benefits of equality saturation and datalog.
+      It can be used for analysis, optimization, and synthesis of programs.
+      It is the successor to the popular rust library <a href="https://egraphs-good.github.io/">egg</a>.</p>
+
+    <div role="tablist" aria-label="Example language" hidden>
+      <button role="tab" id="egglog-tab" aria-controls="egglog">egglog</button>
+      <button role="tab" id="python-tab" aria-controls="python">Python</button>
+    </div>
+    <noscript><h3>egglog</h3></noscript>
+    <pre id="egglog" role="tabpanel" aria-labelledby="egglog-tab" tabindex="0"><code>(datatype Math
+  (Num i64)
+  (Var String)
+  (Add Math Math)
+  (Mul Math Math))
+
+(let $expr1 (Mul (Num 2) (Add (Var "x") (Num 3))))
+(let $expr2 (Add (Num 6) (Mul (Num 2) (Var "x"))))
+
+(rewrite (Add a b) (Add b a))
+(rewrite (Mul a (Add b c))
+         (Add (Mul a b) (Mul a c)))
+(rewrite (Add (Num a) (Num b)) (Num (+ a b)))
+(rewrite (Mul (Num a) (Num b)) (Num (* a b)))
+
+(run 10)
+(check (= $expr1 $expr2))</code></pre>
+
+    <noscript><h3>Python</h3></noscript>
+    <pre id="python" role="tabpanel" aria-labelledby="python-tab" tabindex="0"><code><span class="comment"># pip install egglog</span>
+<span class="keyword">from</span> __future__ <span class="keyword">import</span> annotations
+<span class="keyword">from</span> egglog <span class="keyword">import</span> *
+
+<span class="keyword">class</span> <span class="definition">Num</span>(Expr):
+    <span class="keyword">def</span> <span class="definition">__init__</span>(self, value: i64Like) -&gt; <span class="keyword">None</span>: ...
+
+    <span class="decorator">@classmethod</span>
+    <span class="keyword">def</span> <span class="definition">var</span>(cls, name: StringLike) -&gt; Num: ...
+
+    <span class="keyword">def</span> <span class="definition">__add__</span>(self, other: Num) -&gt; Num: ...
+    <span class="keyword">def</span> <span class="definition">__mul__</span>(self, other: Num) -&gt; Num: ...
+
+egraph = EGraph()
+expr1 = egraph.let(<span class="string">"expr1"</span>, Num(<span class="number">2</span>) * (Num.var(<span class="string">"x"</span>) + Num(<span class="number">3</span>)))
+expr2 = egraph.let(<span class="string">"expr2"</span>, Num(<span class="number">6</span>) + Num(<span class="number">2</span>) * Num.var(<span class="string">"x"</span>))
+
+<span class="decorator">@egraph.register</span>
+<span class="keyword">def</span> <span class="definition">_num_rule</span>(a: Num, b: Num, c: Num, i: i64, j: i64):
+    <span class="keyword">yield</span> rewrite(a + b).to(b + a)
+    <span class="keyword">yield</span> rewrite(a * (b + c)).to((a * b) + (a * c))
+    <span class="keyword">yield</span> rewrite(Num(i) + Num(j)).to(Num(i + j))
+    <span class="keyword">yield</span> rewrite(Num(i) * Num(j)).to(Num(i * j))
+
+egraph.run(<span class="number">10</span>)
+egraph.check(expr1 == expr2)</code></pre>
+
+    <figure>
+      <div id="egraph-viz" class="twp" role="region" aria-label="E-graph history">
+        The interactive e-graph requires JavaScript.
+      </div>
+      <figcaption>
+        Move the slider back to see how the e-graph grew. The two expressions start
+        in separate groups. Distributing the 2 gives 2 × x + 2 × 3. Once egglog
+        simplifies 2 × 3 to 6 and swaps the terms of the sum, both expressions
+        belong to the same group, so the check passes.
+        Try changing the rules in the <a href="https://egraphs-good.github.io/egglog-demo/">Web Demo</a>.
+      </figcaption>
+    </figure>
+
+    <h2>Getting started</h2>
+    <ul>
+      <li>Learn the language with the <a href="https://egraphs-good.github.io/egglog-tutorial/">egglog tutorial</a>.</li>
+      <li>Run <code>pip install egglog</code> and follow the
+        <a href="https://egglog-python.readthedocs.io/latest/tutorials.html">Python tutorials</a>.</li>
+      <li>Read the Rust API docs for the <a href="https://docs.rs/egglog/">latest release</a>
+        or the <a href="docs/egglog/">main branch</a>.</li>
+      <li>Explore additional plugins in <a href="https://github.com/egraphs-good/egglog-experimental">egglog-experimental</a>.</li>
+    </ul>
+
+    <h2>Community and research</h2>
+    <p>Ask questions in <a href="https://egraphs.zulipchat.com/#narrow/stream/375765-egglog">#egglog on Zulip</a>
+      or join an <a href="https://egraphs.org/">EGRAPHS Community</a> event.</p>
+    <p>Read the PLDI 2023 paper
+      <a href="https://doi.org/10.1145/3591239"><em>Better Together: Unifying Datalog and Equality Saturation</em></a>
+      (<a href="https://arxiv.org/abs/2304.04332">arXiv</a>,
+      <a href="https://github.com/egraphs-good/egglog/blob/main/CITATION.bib">BibTeX</a>).</p>
+  </main>
+
+  <footer>
+    Part of the <a href="https://egraphs-good.github.io/">egg project</a>.
+    <a href="https://github.com/egraphs-good/egglog/tree/main/www">Page source</a>
+  </footer>
+
+  <script type="module">
+    const tablist = document.querySelector('[role="tablist"]');
+    const tabs = [...tablist.children];
+
+    function selectTab(selected) {
+      for (const tab of tabs) {
+        const active = tab === selected;
+        tab.setAttribute("aria-selected", active);
+        tab.tabIndex = active ? 0 : -1;
+        document.getElementById(tab.getAttribute("aria-controls")).hidden = !active;
+      }
+    }
+
+    for (const [i, tab] of tabs.entries()) {
+      tab.onclick = () => selectTab(tab);
+      tab.onkeydown = (event) => {
+        const next = {
+          ArrowLeft: (i + tabs.length - 1) % tabs.length,
+          ArrowRight: (i + 1) % tabs.length,
+          Home: 0,
+          End: tabs.length - 1,
+        }[event.key];
+        if (next === undefined) return;
+        event.preventDefault();
+        selectTab(tabs[next]);
+        tabs[next].focus();
+      };
+    }
+    selectTab(tabs[0]);
+    tablist.hidden = false;
+  </script>
+
+  <script type="application/x-ndjson" id="snapshots">
+{"class_data":{"Math-0":{"type":"Math"},"Math-1":{"type":"Math"},"Math-2":{"type":"Math"},"Math-3":{"type":"Math"},"Math-4":{"let":"$expr1","type":"Math"},"Math-5":{"type":"Math"},"Math-6":{"type":"Math"},"Math-7":{"let":"$expr2","type":"Math"}},"nodes":{"function-0-Add":{"children":["function-0-Var","function-1-Num"],"cost":1.0,"eclass":"Math-3","op":"Add","subsumed":false},"function-0-Mul":{"children":["function-0-Num","function-0-Add"],"cost":1.0,"eclass":"Math-4","op":"Mul","subsumed":false},"function-0-Num":{"children":[],"cost":2.0,"eclass":"Math-0","op":"Num(2)","subsumed":false},"function-0-Var":{"children":[],"cost":2.0,"eclass":"Math-1","op":"Var(\"x\")","subsumed":false},"function-1-Add":{"children":["function-2-Num","function-1-Mul"],"cost":1.0,"eclass":"Math-7","op":"Add","subsumed":false},"function-1-Mul":{"children":["function-0-Num","function-0-Var"],"cost":1.0,"eclass":"Math-6","op":"Mul","subsumed":false},"function-1-Num":{"children":[],"cost":2.0,"eclass":"Math-2","op":"Num(3)","subsumed":false},"function-2-Num":{"children":[],"cost":2.0,"eclass":"Math-5","op":"Num(6)","subsumed":false}},"root_eclasses":[]}
+{"class_data":{"Math-0":{"type":"Math"},"Math-1":{"type":"Math"},"Math-2":{"type":"Math"},"Math-3":{"type":"Math"},"Math-4":{"let":"$expr1","type":"Math"},"Math-5":{"type":"Math"},"Math-6":{"type":"Math"},"Math-7":{"let":"$expr2","type":"Math"},"Math-8":{"type":"Math"}},"nodes":{"function-0-Add":{"children":["function-0-Var","function-1-Num"],"cost":1.0,"eclass":"Math-3","op":"Add","subsumed":false},"function-0-Mul":{"children":["function-0-Num","function-2-Add"],"cost":1.0,"eclass":"Math-4","op":"Mul","subsumed":false},"function-0-Num":{"children":[],"cost":2.0,"eclass":"Math-0","op":"Num(2)","subsumed":false},"function-0-Var":{"children":[],"cost":2.0,"eclass":"Math-1","op":"Var(\"x\")","subsumed":false},"function-1-Add":{"children":["function-2-Num","function-1-Mul"],"cost":1.0,"eclass":"Math-7","op":"Add","subsumed":false},"function-1-Mul":{"children":["function-0-Num","function-0-Var"],"cost":1.0,"eclass":"Math-6","op":"Mul","subsumed":false},"function-1-Num":{"children":[],"cost":2.0,"eclass":"Math-2","op":"Num(3)","subsumed":false},"function-2-Add":{"children":["function-1-Num","function-0-Var"],"cost":1.0,"eclass":"Math-3","op":"Add","subsumed":false},"function-2-Mul":{"children":["function-0-Num","function-1-Num"],"cost":1.0,"eclass":"Math-8","op":"Mul","subsumed":false},"function-2-Num":{"children":[],"cost":2.0,"eclass":"Math-5","op":"Num(6)","subsumed":false},"function-3-Add":{"children":["function-1-Mul","function-2-Num"],"cost":1.0,"eclass":"Math-7","op":"Add","subsumed":false},"function-4-Add":{"children":["function-1-Mul","function-2-Mul"],"cost":1.0,"eclass":"Math-4","op":"Add","subsumed":false}},"root_eclasses":[]}
+{"class_data":{"Math-0":{"type":"Math"},"Math-1":{"type":"Math"},"Math-2":{"type":"Math"},"Math-3":{"type":"Math"},"Math-4":{"let":"$expr1, $expr2","type":"Math"},"Math-5":{"type":"Math"},"Math-6":{"type":"Math"}},"nodes":{"function-0-Add":{"children":["function-0-Var","function-1-Num"],"cost":1.0,"eclass":"Math-3","op":"Add","subsumed":false},"function-0-Mul":{"children":["function-0-Num","function-1-Add"],"cost":1.0,"eclass":"Math-4","op":"Mul","subsumed":false},"function-0-Num":{"children":[],"cost":2.0,"eclass":"Math-0","op":"Num(2)","subsumed":false},"function-0-Var":{"children":[],"cost":2.0,"eclass":"Math-1","op":"Var(\"x\")","subsumed":false},"function-1-Add":{"children":["function-1-Num","function-0-Var"],"cost":1.0,"eclass":"Math-3","op":"Add","subsumed":false},"function-1-Mul":{"children":["function-0-Num","function-0-Var"],"cost":1.0,"eclass":"Math-6","op":"Mul","subsumed":false},"function-1-Num":{"children":[],"cost":2.0,"eclass":"Math-2","op":"Num(3)","subsumed":false},"function-2-Add":{"children":["function-1-Mul","function-2-Num"],"cost":1.0,"eclass":"Math-4","op":"Add","subsumed":false},"function-2-Mul":{"children":["function-0-Num","function-1-Num"],"cost":1.0,"eclass":"Math-5","op":"Mul","subsumed":false},"function-2-Num":{"children":[],"cost":2.0,"eclass":"Math-5","op":"Num(6)","subsumed":false},"function-3-Add":{"children":["function-2-Mul","function-1-Mul"],"cost":1.0,"eclass":"Math-4","op":"Add","subsumed":false}},"root_eclasses":[]}
+  </script>
+  <script type="module">
+    // Regenerate the three lines above from the repository root:
+    // d=$(mktemp -d)
+    // sed '/^(run 10)/,$d' tests/web-demo/eqsat-basic.egg > "$d/0.egg"
+    // echo '(run 1)' > "$d/1.egg"
+    // sed -n '/^(run 10)/,$p' tests/web-demo/eqsat-basic.egg | sed 's/(run 10)/(run 9)/' > "$d/2.egg"
+    // cargo run --bin egglog -- --to-json --serialize-n-inline-leaves 1 "$d"/*.egg
+    // jq -cS . "$d"/*.json
+    const graph = document.getElementById("egraph-viz");
+    graph.textContent = "Loading the interactive e-graph…";
+    try {
+      if (!document.getElementById("visualizer-style")?.sheet) throw new Error("Missing stylesheet");
+      const { mount } = await import("https://cdn.jsdelivr.net/npm/egraph-visualizer@2.3.0/+esm");
+      const snapshots = document.getElementById("snapshots").textContent.trim().split("\n");
+      mount(graph).render(snapshots);
+    } catch {
+      graph.textContent = "The interactive e-graph couldn’t load. You can still run the example in the Web Demo below.";
+    }
+  </script>
+</body>
+</html>
