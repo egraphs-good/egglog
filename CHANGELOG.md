@@ -27,6 +27,8 @@
 
 - Make `EGraph::with_proofs_enabled` public (previously CLI-only), so embedders such as the web demo can turn on proofs for an e-graph with custom extensions registered.
 
+- Add `EGraph::requires_proofs` (and `Command::requires_proofs`), which parse a program and report whether it uses a command such as `prove` that needs proofs enabled.
+
 ## [3.0.0] - 2026-08-18
 
 ### Breaking changes
