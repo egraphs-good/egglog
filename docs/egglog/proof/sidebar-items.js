@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["VIEWER_JS"],"enum":["Justification"],"struct":["Proof","ProofId","ProofStore","Proposition"]};
