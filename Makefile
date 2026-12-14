@@ -50,8 +50,8 @@ docs:
 	rm -rf "${WWW}"
 	mkdir -p ${WWW}/
 	cargo doc --no-deps --all-features --workspace
-	touch target/doc/.nojekyll # prevent github from trying to run jekyll
-	cp www/index.html ${WWW}/index.html
+	cp -R www/. "${WWW}/"
+	touch "${WWW}/.nojekyll" # prevent github from trying to run jekyll
 	cp -r target/doc ${WWW}/docs
 	test -f "${WWW}/docs/egglog/index.html"
 

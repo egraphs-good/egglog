@@ -1,6 +1,6 @@
 # egglog: The Next-Generation Equality Saturation Engine
 
-<a href="https://egraphs-good.github.io/egglog/">
+<a href="https://egraphs-good.github.io/egglog-demo/">
     <img alt="Web Demo" src="https://img.shields.io/badge/-web demo-blue"></a>
 <a href="https://egraphs-good.github.io/egglog/docs/egglog">
     <img alt="Main Branch Documentation" src="https://img.shields.io/badge/docs-main-blue"></a>
@@ -11,11 +11,11 @@
 <a href="https://codecov.io/gh/egraphs-good/egglog" >
     <img src="https://codecov.io/gh/egraphs-good/egglog/graph/badge.svg?token=7FWFBSKLQE"/></a>
 
-This is the repo for the core of the `egglog` engine, which combines the power of equality saturation and Datalog.
+This is the repo for the core of the [`egglog` engine](https://egraphs-good.github.io/egglog/), which combines the power of equality saturation and Datalog.
 
 For getting started, try out the [egglog tutorial](https://egraphs-good.github.io/egglog-tutorial)!
 
-You can also [run egglog in your web browser](https://egraphs-good.github.io/egglog/) or check out [the documentation](https://egraphs-good.github.io/egglog/docs/egglog).
+You can also [run egglog in your web browser](https://egraphs-good.github.io/egglog-demo/) or check out [the documentation](https://egraphs-good.github.io/egglog/docs/egglog).
 
 For a "battery-included" experience, we recommend [egglog-experimental](https://github.com/egraphs-good/egglog-experimental). It provides more features through additional `egglog` plugins.
 

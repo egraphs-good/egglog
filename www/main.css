@@ -1,0 +1,99 @@
+/* Match the egg project homepage at https://egraphs-good.github.io/. */
+@import url("https://fonts.googleapis.com/css2?family=Coming+Soon&family=Open+Sans:wght@400;700&display=swap");
+
+body {
+    background: papayawhip;
+    color: #201c17;
+    max-width: 800px;
+    margin: auto;
+    padding: 20px;
+    font: 120%/1.45 "Open Sans", Roboto, sans-serif;
+}
+
+header, footer {
+    text-align: center;
+}
+
+h1, h2 {
+    font-family: "Coming Soon", "Comic Sans MS", sans-serif;
+    line-height: 1.25;
+}
+
+h1 img {
+    vertical-align: middle;
+}
+
+nav {
+    display: flex;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 0.4rem 1.25rem;
+}
+
+main > ul > li {
+    margin-bottom: 0.4rem;
+}
+
+[role="tab"] {
+    padding: 0.35em 1em;
+    background: transparent;
+    color: inherit;
+    border: 0;
+    border-bottom: 4px solid transparent;
+    font: inherit;
+    cursor: pointer;
+}
+
+[role="tab"]:hover {
+    text-decoration: underline;
+}
+
+[role="tab"][aria-selected="true"] {
+    background: #fffaf2;
+    border-color: goldenrod;
+    font-weight: bold;
+}
+
+pre, #egraph-viz {
+    margin: 0;
+    background: #fffaf2;
+    border: 1px solid #dfc69e;
+}
+
+pre {
+    padding: 1em;
+    overflow-x: auto;
+    font: 0.95rem/1.45 ui-monospace, monospace;
+}
+
+figure {
+    margin: 1em 0;
+}
+
+#egraph-viz {
+    width: 100%;
+    box-sizing: border-box;
+    font-size: 1rem;
+    background: white;
+}
+
+#egraph-viz:has(> div) {
+    height: clamp(360px, 60vh, 550px);
+}
+
+/* Reserve space for the history slider above the graph nodes. */
+#egraph-viz > .twp {
+    padding-top: 5.25rem;
+    box-sizing: border-box;
+}
+
+figcaption {
+    margin-top: 0.6em;
+    font-size: 90%;
+    color: #473e32;
+}
+
+footer {
+    margin: 4em 0 1em;
+    font-size: 75%;
+}
