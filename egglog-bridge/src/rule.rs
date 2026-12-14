@@ -4,6 +4,8 @@
 //! parameterized by a range of timestamps used as constraints during seminaive
 //! evaluation.
 
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 use std::sync::Arc;
 
 use crate::core_relations;
@@ -13,7 +15,7 @@ use crate::core_relations::{
 };
 use crate::numeric_id::{DenseIdMap, NumericId, define_id};
 use anyhow::Context;
-use hashbrown::HashSet;
+use hashbrown::{HashMap, HashSet};
 use log::debug;
 use smallvec::SmallVec;
 use thiserror::Error;
@@ -46,6 +48,10 @@ enum RuleBuilderError {
     TypeMismatch { expected: ColumnTy, got: ColumnTy },
     #[error("arity mismatch: expected {expected:?}, got {got:?}")]
     ArityMismatch { expected: usize, got: usize },
+    #[error("primitive query must specify a return value")]
+    MissingPrimReturnValue,
+    #[error("ungrounded or cyclic primitive query dependencies on variables: {vars}")]
+    UngroundedPrimQuery { vars: String },
 }
 
 #[derive(Clone)]
@@ -99,6 +105,7 @@ pub(crate) struct Query {
     rule_id: RuleId,
     vars: DenseIdMap<VariableId, VarInfo>,
     atoms: Vec<(TableId, Vec<QueryEntry>, SchemaMath)>,
+    prims: Vec<(ExternalFunctionId, Vec<QueryEntry>)>,
     /// The builders for queries in this module essentially wrap the lower-level
     /// builders from the `core_relations` crate. A single egglog rule can turn
     /// into N core-relations rules. The code is structured by constructing a
@@ -142,6 +149,7 @@ impl EGraph {
                 sole_focus: None,
                 vars: Default::default(),
                 atoms: Default::default(),
+                prims: Default::default(),
                 add_rule: Default::default(),
                 plan_strategy: Default::default(),
                 no_decomp: false,
@@ -449,20 +457,10 @@ impl RuleBuilder<'_> {
         // NB: not clear if we still need this now that proof checker is in a separate crate.
         _ret_ty: ColumnTy,
     ) -> Result<()> {
-        let entries = entries.to_vec();
-        self.query.add_rule.push(Box::new(move |inner, rb| {
-            let mut dst_vars = inner.convert_all(&entries);
-            let expected = dst_vars.pop().expect("must specify a return value");
-            let var = rb.call_external(func, &dst_vars)?;
-            match entries.last().unwrap() {
-                QueryEntry::Var(Variable { id, .. }) if !inner.grounded.contains(id) => {
-                    inner.mapping.insert(*id, var.into());
-                    inner.grounded.insert(*id);
-                }
-                _ => rb.assert_eq(var.into(), expected),
-            }
-            Ok(())
-        }));
+        if entries.is_empty() {
+            return Err(RuleBuilderError::MissingPrimReturnValue.into());
+        }
+        self.query.prims.push((func, entries.to_vec()));
         Ok(())
     }
 
@@ -726,6 +724,87 @@ impl Query {
         (qb, inner)
     }
 
+    /// Emit primitive query atoms in dependency order so every primitive's
+    /// inputs are grounded before it runs, preserving original order among
+    /// ready primitives.
+    fn emit_query_prims(&self, inner: &mut Bindings, rb: &mut CoreRuleBuilder) -> Result<()> {
+        if self.prims.is_empty() {
+            return Ok(());
+        }
+
+        let mut unmet_counts = Vec::with_capacity(self.prims.len());
+        let mut dependents: HashMap<VariableId, Vec<usize>> = HashMap::new();
+        let mut ready = BinaryHeap::new();
+
+        for (idx, (_, entries)) in self.prims.iter().enumerate() {
+            let (_, inputs) = entries
+                .split_last()
+                .expect("query_prim validated non-empty entries");
+            let mut ungrounded_inputs = SmallVec::<[VariableId; 4]>::new();
+            for entry in inputs {
+                if let QueryEntry::Var(Variable { id, .. }) = entry
+                    && !inner.grounded.contains(id)
+                    && !ungrounded_inputs.contains(id)
+                {
+                    ungrounded_inputs.push(*id);
+                }
+            }
+            unmet_counts.push(ungrounded_inputs.len());
+            if ungrounded_inputs.is_empty() {
+                ready.push(Reverse(idx));
+            } else {
+                for var_id in ungrounded_inputs {
+                    dependents.entry(var_id).or_default().push(idx);
+                }
+            }
+        }
+
+        let mut scheduled = 0;
+        while let Some(Reverse(idx)) = ready.pop() {
+            scheduled += 1;
+            let (func, entries) = &self.prims[idx];
+            let (out, inputs) = entries
+                .split_last()
+                .expect("query_prim validated non-empty entries");
+            let dst_inputs = inner.convert_all(inputs);
+            let var = rb.call_external(*func, &dst_inputs)?;
+            match out {
+                QueryEntry::Var(Variable { id, .. }) if !inner.grounded.contains(id) => {
+                    inner.mapping.insert(*id, var.into());
+                    inner.grounded.insert(*id);
+                    if let Some(waiting) = dependents.remove(id) {
+                        for dep_idx in waiting {
+                            unmet_counts[dep_idx] -= 1;
+                            if unmet_counts[dep_idx] == 0 {
+                                ready.push(Reverse(dep_idx));
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    let expected = inner.convert(out);
+                    rb.assert_eq(var.into(), expected);
+                }
+            }
+        }
+
+        if scheduled != self.prims.len() {
+            let mut ungrounded: Vec<VariableId> = dependents.keys().copied().collect();
+            ungrounded.sort_unstable_by_key(|id| id.index());
+            let vars = ungrounded
+                .into_iter()
+                .map(|id| match &self.vars[id].name {
+                    Some(name) => name.to_string(),
+                    None => format!("{id:?}"),
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(RuleBuilderError::UngroundedPrimQuery { vars }.into());
+        }
+
+        Ok(())
+    }
+
     fn run_rules_and_build(
         &self,
         qb: QueryBuilder,
@@ -734,6 +813,7 @@ impl Query {
     ) -> Result<core_relations::RuleId> {
         let mut rb = qb.build();
         inner.next_ts = Some(rb.read_counter(self.ts_counter).into());
+        self.emit_query_prims(&mut inner, &mut rb)?;
         self.add_rule
             .iter()
             .try_for_each(|f| f(&mut inner, &mut rb))?;

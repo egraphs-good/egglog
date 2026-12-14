@@ -3630,4 +3630,152 @@ mod tests {
             )
             .unwrap();
     }
+
+    #[test]
+    fn test_out_of_order_prim_binding_variants() {
+        let mut egraph = EGraph::default();
+        egraph
+            .parse_and_run_program(
+                None,
+                r#"
+                (sort U)
+                (sort IntVec (Vec i64))
+                (constructor F (i64) U)
+                (constructor H (IntVec) U)
+                (F 11)
+                (F 12)
+                (F 32)
+                (F 33)
+                (H (vec-of 42))
+
+                ; Out-of-order primitive binding with :no-decomp
+                (rule
+                    (
+                        (= a (F (+ k 1)))
+                        (= k (* 5 2))
+                    )
+                    ((union a (F 0)))
+                    :no-decomp
+                )
+
+                ; Nested multi-level primitives inside an atom with out-of-order bindings
+                (rule
+                    (
+                        (= a (F (+ (* k 2) (- m 1))))
+                        (= m (+ k 3))
+                        (= k (* 5 2))
+                    )
+                    ((union a (F 0)))
+                )
+
+                ; Out-of-order 0-arg container primitive (vec-empty)
+                (rule
+                    (
+                        (= a (H (vec-push v 42)))
+                        (= v (vec-empty))
+                    )
+                    ((union a (H (vec-empty))))
+                )
+
+                ; Multi-relation query with out-of-order primitive chain and :no-decomp
+                (relation R1 (i64 i64))
+                (relation R2 (i64 i64))
+                (relation R3 (i64 i64))
+                (relation R4 (i64 i64))
+                (relation Out (i64 i64))
+                (R1 1 2)
+                (R2 2 3)
+                (R3 3 10)
+                (R4 10 21)
+                (R4 10 22)
+                (rule
+                    (
+                        (R4 d (+ k 1))
+                        (= k (* c 2))
+                        (R3 b c)
+                        (R2 a b)
+                        (R1 x a)
+                        (= c d)
+                    )
+                    ((Out x k))
+                    :no-decomp
+                )
+
+                (run 1 :until (= a (F (+ p 1))) (= p (* 5 2)) (= a (F 0)))
+                (check (= (F 11) (F 0)))
+                (fail (check (= (F 12) (F 0))))
+                (check (= (F 32) (F 0)))
+                (fail (check (= (F 33) (F 0))))
+                (check (= (H (vec-of 42)) (H (vec-empty))))
+                (check (Out 1 20))
+                "#,
+            )
+            .unwrap();
+
+        // Exercise custom scheduler query lowering (src/scheduler.rs) with out-of-order primitives.
+        #[derive(Clone)]
+        struct ChooseAll;
+        impl scheduler::Scheduler for ChooseAll {
+            fn filter_matches(
+                &mut self,
+                _ctx: &scheduler::SchedulerContext<'_>,
+                _rule: &str,
+                _ruleset: &str,
+                matches: &mut scheduler::Matches,
+            ) -> bool {
+                matches.choose_all();
+                true
+            }
+        }
+        let mut sched_egraph = EGraph::default();
+        let sched_id = sched_egraph.add_scheduler(Box::new(ChooseAll));
+        sched_egraph
+            .parse_and_run_program(
+                None,
+                r#"
+                (sort U)
+                (constructor F (i64) U)
+                (ruleset rs)
+                (F 11)
+                (F 12)
+                (rule
+                    (
+                        (= a (F (+ k 1)))
+                        (= k (* 5 2))
+                    )
+                    ((union a (F 0)))
+                    :ruleset rs
+                )
+                "#,
+            )
+            .unwrap();
+        sched_egraph
+            .step_rules_with_scheduler(sched_id, "rs")
+            .unwrap();
+        sched_egraph
+            .parse_and_run_program(
+                None,
+                "(check (= (F 11) (F 0)))\n(fail (check (= (F 12) (F 0))))",
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn test_cyclic_and_ungrounded_prim_bindings_rejected() {
+        let cases = [
+            "(sort U)(constructor F (i64) U)(rule ((= x (+ x 1))) ((F x)))",
+            "(sort U)(constructor F (i64) U)(rule ((= x (+ y 1)) (= y (+ x 1))) ((F x)))",
+            "(sort U)(constructor F (i64) U)(rule ((= k (* 5 2)) (= x (+ y k)) (= y (+ x 1))) ((F x)))",
+            "(sort U)(constructor F (i64) U)(rule ((= a (F (+ u 1)))) ((union a (F 0))))",
+        ];
+        for prog in cases {
+            let err = EGraph::default()
+                .parse_and_run_program(None, prog)
+                .unwrap_err();
+            assert!(
+                matches!(err, Error::TypeError(TypeError::Ungrounded(..))),
+                "expected Ungrounded error for `{prog}`, got: {err:?}"
+            );
+        }
+    }
 }
