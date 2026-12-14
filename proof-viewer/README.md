@@ -4,10 +4,11 @@ An interactive view of the proofs printed by egglog's `prove` command.
 
 - **Equalities** read like term rewriting: a chain of terms, each obtained from
   the one before by one step (a rule, a fact added at top level, a merge, or a
-  container normalization), with `by` and the rule in full in a column beside
-  it (below it in narrow panes). Rules are laid out like Lisp, a rewrite's
-  left side above its right side and `:when` conditions listed like a rule's
-  query; a step by the same rule as the one before says so. The subterm a step
+  container normalization), with `by` and the rule as written in the program
+  in a column beside it (below it in narrow panes); the column fits the widest
+  rule, up to half the pane. A rule given a `:name` shows its name. When a rule
+  has several actions, the one that made the step is outlined and the others
+  faded. A step by the same rule as the one before says so. The subterm a step
   rewrote is outlined in the term above and filled in its own term, in one
   color per step (alternating between neighbouring steps), with an arrow
   between them when nothing lies in between. A rule that matched neither term
@@ -25,12 +26,12 @@ An interactive view of the proofs printed by egglog's `prove` command.
   for any proof size.
 - **Terms** are laid out like egglog prints them, to fit the pane (and again
   when it is resized): on one line if they fit, otherwise one argument per
-  line. In a term too big for one line, long
-  subterms that egglog's printer named with `let` (because they are repeated)
-  are shown by that name; click a name to see the subterm.
+  line. A row of a function reads `(f inputs) -> output`. In a term too big for
+  one line, long subterms that egglog's printer named with `let` (because they
+  are repeated) are shown by that name; click a name to see the subterm.
 - **Steps** open (▸) to the other facts the rule's query matched, each with how
-  it holds, and the substitution: the rule with each variable replaced by
-  `variable: term`, each variable in its own color.
+  it holds, and the substitution: the rule as written with each variable
+  replaced by `variable: term`, each variable in its own color.
 - **Facts** (a relation holding, or a term existing) are a derivation tree.
   Long lists of facts show ten at first.
 
@@ -42,7 +43,8 @@ An interactive view of the proofs printed by egglog's `prove` command.
 
 Run with `--proofs`. `prove-html` proves its facts like `prove`, prints the same
 proof, and writes a standalone page that renders it with the default term
-renderer.
+renderer. The page carries the program's source, for the viewer to show its
+rules and functions.
 
 ## Embedding
 
@@ -54,14 +56,18 @@ prints; serve that text as the module (or load it from a `Blob` URL).
 <div id="proof"></div>
 <script type="module">
   import { mount } from "./egglog-proof-viewer.mjs";
-  mount("proof", proofText, { renderTerm, width });
+  mount("proof", proofText, { program, renderTerm, width });
 </script>
 ```
 
 - `proofText` is the text printed by one `prove` command.
+- `program` is optional: the egglog program that printed the proof. With it,
+  rules are shown as written (without it, as the proof names them: egglog's
+  printed form, or the `:name`), and rows of functions as
+  `(f inputs) -> output`.
 - `width` is optional: the columns terms are laid out in. By default, what fits
   in the element, laid out again when it is resized.
-- `renderTerm(term, { highlights, width, names })` is optional. `term` is
+- `renderTerm(term, { highlights, width, names, functions })` is optional. `term` is
   `{ kind: "app", op, args }` or `{ kind: "lit", type, text }` (`type` is `int`,
   `float`, `bool`, `string`, `unit`, or `other`). `highlights` lists
   `{ path, kind, pair, class }`: `path` is the child indices of a subterm;
@@ -70,12 +76,15 @@ prints; serve that text as the module (or load it from a `Blob` URL).
   two ends of one step and differs between neighbouring steps; and `class`
   holds the viewer's classes for these (`epv-from`/`epv-to` and
   `epv-rw0`/`epv-rw1`). `names` maps a term's `key` to the name egglog's printer
-  gave it. Return a DOM node, or a string for plain text. The default lays the
+  gave it, and `functions` (given a program) maps each function to its number
+  of inputs; its row's last argument is the output. Return a DOM node, or a
+  string for plain text. The default lays the
   term out as an s-expression (see Terms above).
 
 ## Tests
 
 `make test` runs `node --test proof-viewer/test/*.test.mjs` (Node 18+), which checks
-parsing, outlines, and term layout against the proofs snapshotted by
+parsing, outlines, term layout, and finding rules in their programs against
+the proofs snapshotted by
 `tests/proof_viewer.rs`. If egglog's proof printing changes, update those
 snapshots with `cargo insta` and rerun the node tests.

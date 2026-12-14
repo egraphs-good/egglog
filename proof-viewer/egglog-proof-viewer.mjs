@@ -2,9 +2,11 @@
 // `prove` command. Dependency-free ES module.
 //
 //   import { mount } from "./egglog-proof-viewer.mjs";
-//   mount(elementOrId, proofText, { renderTerm });
+//   mount(elementOrId, proofText, { program, renderTerm });
 //
-// `proofText` is the output of one `prove` command. An equality is shown as a
+// `proofText` is the output of one `prove` command, and `program` (optional)
+// the egglog program that printed it: with it, rules are shown as written,
+// and rows of functions as `(f inputs) -> output`. An equality is shown as a
 // chain of terms, each obtained from the one before by one step (a rule, given
 // fact, merge, or container normalization, shown beside it) applied to the
 // highlighted subterm.
@@ -15,7 +17,7 @@
 // outline, so big proofs are explored a level at a time. A proof that a fact
 // holds (or that a term exists) is shown as its derivation tree.
 //
-// `renderTerm(term, { highlights, width, names })` is optional. It receives a
+// `renderTerm(term, { highlights, width, names, functions })` is optional. It receives a
 // parsed term, `{ kind: "app", op, args }` or `{ kind: "lit", type, text }`,
 // and returns a DOM node or a plain-text string. `highlights` lists
 // `{ path, kind, pair, class }`: `path` is the child indices of a subterm,
@@ -23,7 +25,9 @@
 // the step on this row produced, `pair` (0 or 1) matches a step's two ends, and
 // `class` holds the viewer's classes for them. The default renders s-expressions laid out like egglog
 // prints them, in `width` columns, showing long repeated subterms by the
-// names egglog's printer gave them (`names` maps a term's `key` to its name).
+// names egglog's printer gave them (`names` maps a term's `key` to its name),
+// and function rows (`functions` maps a function to its number of inputs) as
+// `(f inputs) -> output`.
 
 // ---------------------------------------------------------------------------
 // Parsing
@@ -770,10 +774,12 @@ function startsWith(path, prefix) {
 // columns (from column `indent`), otherwise one argument per line, indented by
 // two. A subterm that does not fit is shown by the name egglog's printer gave
 // it, if it has one (`names` maps a term's key to its name), is long, and is
-// not in `expanded` (a set of keys). Writes to `out`: `text(s)`, `open(class)`
-// and `close()` around highlighted subterms, and `name(name, subterm)` for a
+// not in `expanded` (a set of keys). A row of a function (`functions` maps a
+// function to its number of inputs; its row adds the output) is shown as
+// `(f inputs) -> output`. Writes to `out`: `text(s)`, `open(class)` and
+// `close()` around highlighted subterms, and `name(name, subterm)` for a
 // subterm shown by name.
-function layoutTerm(term, { highlights = [], width = 80, names, expanded } = {}, out) {
+function layoutTerm(term, { highlights = [], width = 80, names, expanded, functions } = {}, out) {
   const within = (hls, path) => hls.filter((hl) => startsWith(hl.path, path));
   // The name `t` is shown by, if any; a subterm with a highlight is shown in full.
   const named = (t, hls) => {
@@ -846,7 +852,21 @@ function layoutTerm(term, { highlights = [], width = 80, names, expanded } = {},
     out.text(")");
     close(opened);
   };
-  visit(term, [], highlights, 0, true);
+  const inputs = term.kind === "app" ? functions?.get(term.op) : undefined;
+  if (inputs === undefined || term.args.length !== inputs + 1) {
+    visit(term, [], highlights, 0, true);
+    return;
+  }
+  const call = app(term.op, term.args.slice(0, inputs));
+  const output = term.args[inputs];
+  const opened = openAt(highlights, []);
+  const deeper = highlights.filter((hl) => hl.path.length > 0);
+  const toOutput = within(deeper, [inputs]);
+  visit(call, [], deeper.filter((hl) => hl.path[0] < inputs), 0, true);
+  const oneLine = call.key.length + 4 + output.key.length <= width;
+  out.text(oneLine ? " -> " : "\n-> ");
+  visit(output, [inputs], toOutput, oneLine ? call.key.length + 4 : 3, false);
+  close(opened);
 }
 
 /** `term` laid out as plain text by the default renderer (see `renderTermDefault`). */
@@ -854,6 +874,149 @@ export function layoutTermText(term, options) {
   let text = "";
   layoutTerm(term, options, { text: (s) => (text += s), open() {}, close() {}, name: (name) => (text += name) });
   return text;
+}
+
+// ---------------------------------------------------------------------------
+// The program
+
+const FORM_TOKEN = /\s+|;[^\n]*|"(?:[^"\\]|\\[\s\S])*"|[()]|[^\s()";]+/y;
+
+// The s-expressions in `text`, with their offsets: `{ list, start, end }`,
+// `{ atom, start, end }`, or `{ str, start, end }`. Lenient: what does not
+// parse is skipped.
+function readForms(text) {
+  const token = new RegExp(FORM_TOKEN.source, "y");
+  const stack = [{ list: [] }];
+  while (token.lastIndex < text.length) {
+    const start = token.lastIndex;
+    const t = token.exec(text)?.[0];
+    if (t === undefined) break;
+    const end = token.lastIndex;
+    if (t === "(") stack.push({ list: [], start });
+    else if (t === ")") {
+      if (stack.length === 1) continue;
+      const node = stack.pop();
+      node.end = end;
+      stack.at(-1).list.push(node);
+    } else if (t[0] === '"') stack.at(-1).list.push({ str: t, start, end });
+    else if (t[0] !== ";" && !/^\s/.test(t)) stack.at(-1).list.push({ atom: t, start, end });
+  }
+  return stack[0].list;
+}
+
+const RULE_COMMANDS = new Set(["rule", "rewrite", "birewrite"]);
+
+// A rule command's tokens, with its keyword arguments in a fixed order: what
+// the command and the name egglog gives a rule without `:name` (the command
+// printed, `"` as `'` and each `_` as a fresh `@__` variable) have in common.
+function ruleKey(form) {
+  const token = (node) => (node.str ?? (/^@__\d+$/.test(node.atom) ? "_" : node.atom)).replaceAll('"', "'");
+  const flat = (node) => (node.list ? `(${node.list.map(flat).join(" ")})` : token(node));
+  const parts = [];
+  const keywords = [];
+  for (let i = 0; i < form.list.length; i++) {
+    const item = form.list[i];
+    const next = form.list[i + 1];
+    if (!item.atom?.startsWith(":")) parts.push(flat(item));
+    else if (next && !next.atom?.startsWith(":")) keywords.push(`${item.atom} ${flat(next)}`), i++;
+    else keywords.push(item.atom);
+  }
+  return `(${[...parts, ...keywords.sort()].join(" ")})`;
+}
+
+// Where `form` sits in `text`: its text and the column it starts at.
+function sourceOf(text, form) {
+  return { text: text.slice(form.start, form.end), column: form.start - (text.lastIndexOf("\n", form.start - 1) + 1) };
+}
+
+/**
+ * What the viewer uses from the egglog program that printed a proof: each
+ * function's number of inputs (its rows show the output as a last argument),
+ * and the source of each rule given a `:name`, as written.
+ */
+export function readProgram(program) {
+  const functions = new Map();
+  const rules = new Map();
+  const stack = readForms(program);
+  while (stack.length > 0) {
+    const form = stack.pop();
+    if (!form.list) continue;
+    const [head, name, inputs] = form.list;
+    if (head?.atom === "function" && name?.atom !== undefined && inputs?.list) functions.set(name.atom, inputs.list.length);
+    if (RULE_COMMANDS.has(head?.atom)) {
+      const source = sourceOf(program, form);
+      const label = form.list[form.list.findIndex((x) => x.atom === ":name") + 1];
+      if (label?.str && form.list.indexOf(label) > 1) rules.set(label.str.slice(1, -1).replace(/\\([\s\S])/g, "$1"), source);
+      else rules.set(ruleKey(form), source);
+    } else stack.push(...form.list);
+  }
+  return { text: program, functions, rules };
+}
+
+/** The source of the rule a proof calls `name`, as `readProgram` found it, if it did. */
+export function findRule(program, name) {
+  const named = program.rules.get(name);
+  if (named || !name.trimStart().startsWith("(")) return named ?? null;
+  const form = readForms(name)[0];
+  return (form?.list && program.rules.get(ruleKey(form))) ?? null;
+}
+
+// The source of the rule `p` applied, as written in the program, or else as
+// its name prints it; null for a rule given a `:name` not in the program.
+function ruleSource(ctx, p) {
+  if (ctx.sources.has(p.name)) return ctx.sources.get(p.name);
+  let source = ctx.program ? findRule(ctx.program, p.name) : null;
+  if (!source && p.name.trimStart().startsWith("(")) source = { text: p.name, column: 0 };
+  if (source) source = { ...source, form: readForms(source.text)[0] ?? null };
+  ctx.sources.set(p.name, source);
+  return source;
+}
+
+// For a rule with several actions, of which exactly one produced `p`'s fact,
+// that action's range in `source.text` and the other actions' ranges.
+function actionMarks(source, p) {
+  const form = source.form;
+  const actions = form?.list?.[0]?.atom === "rule" ? form.list[2]?.list : null;
+  if (!actions || actions.length < 2) return [];
+  const bindings = ruleBindings(p);
+  // An expression's term, written as a key, or null if it calls a primitive or
+  // uses a name the substitution does not have.
+  const term = (node) => {
+    if (node.str !== undefined) return node.str;
+    if (node.atom !== undefined) return bindings.get(node.atom)?.key ?? (/^-?\d|^(true|false)$/.test(node.atom) ? node.atom : null);
+    const [head, ...args] = node.list;
+    if (head?.atom === undefined) return null;
+    const keys = args.map(term);
+    return keys.includes(null) ? null : `(${[head.atom, ...keys].join(" ")})`;
+  };
+  const [lhs, rhs] = [p.lhs.key, p.rhs.key];
+  const produces = (action) => {
+    const [head, a, b] = action.list ?? [];
+    if (head?.atom === "union" && a && b) {
+      const [x, y] = [term(a), term(b)];
+      return x !== null && ((x === lhs && y === rhs) || (x === rhs && y === lhs));
+    }
+    if (lhs !== rhs) return false;
+    if (head?.atom === "set" && a?.list && b) {
+      const [call, value] = [term(a), term(b)];
+      return call !== null && value !== null && `${call.slice(0, -1)} ${value})` === lhs;
+    }
+    return term(action) === lhs;
+  };
+  const used = actions.filter(produces);
+  if (used.length !== 1) return [];
+  return actions.map((a) =>
+    a === used[0]
+      ? { start: a.start, end: a.end, class: "epv-used", title: "the action this step used" }
+      : { start: a.start, end: a.end, class: "epv-unused" },
+  );
+}
+
+/** The text of the action that produced `proof`'s fact, for a rule with several. */
+export function usedAction(ruleText, proof) {
+  const source = { text: ruleText, form: readForms(ruleText)[0] ?? null };
+  const used = actionMarks(source, proof).find((m) => m.class === "epv-used");
+  return used ? ruleText.slice(used.start, used.end) : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -886,7 +1049,7 @@ const STYLE = `
 .epv-chain { position: relative; }
 .epv-arrows { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
 .epv-name { cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; color: #2563eb; }
-.epv-row { display: grid; grid-template-columns: 1em 1em minmax(0, 1fr) min(42cqw, 48ch); column-gap: 0.5em; align-items: baseline; padding: 2px 4px; }
+.epv-row { display: grid; grid-template-columns: 1em 1em minmax(0, 1fr) min(50cqw, var(--epv-why, 48ch)); column-gap: 0.5em; align-items: baseline; padding: 2px 4px; }
 @container (max-width: 560px) {
   .epv-row { grid-template-columns: 1em 1em minmax(0, 1fr); }
   .epv-why, .epv-wide { grid-column: 3; }
@@ -900,7 +1063,14 @@ const STYLE = `
 .epv-rel { opacity: 0.6; text-align: center; }
 .epv-why { font-size: 0.85em; overflow-wrap: anywhere; }
 .epv-by { opacity: 0.6; }
-.epv-rule-text { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.94em; display: inline-block; vertical-align: top; white-space: pre-wrap; overflow-wrap: anywhere; }
+.epv-source { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; display: inline-block; vertical-align: top; }
+.epv-just { display: inline-flex; gap: 0.35em; align-items: baseline; max-width: 100%; }
+.epv-just > .epv-source { min-width: 0; }
+.epv-just > .epv-by { flex: none; }
+.epv-why .epv-source { font-size: 0.94em; }
+.epv-source-line { display: block; white-space: pre-wrap; overflow-wrap: anywhere; padding-left: 2ch; text-indent: -2ch; }
+.epv-used { outline: 1.5px solid currentColor; outline-offset: 1px; border-radius: 2px; }
+.epv-unused { opacity: 0.45; }
 .epv-steps { opacity: 0.75; }
 .epv-matched { margin-left: 1.5em; }
 .epv-group-body, .epv-body { margin: 2px 0 6px 1.5em; padding-left: 0.5em; border-left: 2px solid rgba(127, 127, 127, 0.3); }
@@ -1001,7 +1171,7 @@ export function renderTermDefault(term, options = {}) {
 }
 
 function renderTerm(ctx, term, highlights = [], width = ctx.width) {
-  const rendered = ctx.renderTerm(term, { highlights, width, names: ctx.names });
+  const rendered = ctx.renderTerm(term, { highlights, width, names: ctx.names, functions: ctx.functions });
   return typeof rendered === "string" ? document.createTextNode(rendered) : rendered;
 }
 
@@ -1011,15 +1181,14 @@ function rewritePath(segment) {
   return segment.type === "step" && segment.path.length > 0 ? segment.path : changedPath(segment.from, segment.to);
 }
 
-// Content laid out to fit its box: `draw(columns)` fills `el` for a box
-// `columns` characters wide (of the term font, or the rule font in the side
-// column). Drawn at once for the context's width, then again by `fit` once
-// `el` is shown, if its box holds a different number of columns.
-function fitted(ctx, el, draw, { rule = false, box = () => el } = {}) {
+// Content laid out to fit `el`: `draw(columns)` fills it for a box `columns`
+// characters of the term font wide. Drawn at once for the context's width,
+// then again by `fit` once `el` is shown, if it holds a different number.
+function fitted(ctx, el, draw) {
   // With a fixed width, drawn once for it.
   if (!ctx.fixedWidth) el.classList.add("epv-fit");
-  Object.assign(el, { epvDraw: draw, epvBox: box, epvChar: rule ? ctx.ruleChar : ctx.char });
-  el.epvColumns = rule ? ctx.ruleWidth : ctx.width;
+  Object.assign(el, { epvDraw: draw, epvChar: ctx.char });
+  el.epvColumns = ctx.width;
   draw(el.epvColumns);
   return el;
 }
@@ -1028,7 +1197,7 @@ function fitted(ctx, el, draw, { rule = false, box = () => el } = {}) {
 function fit(root) {
   if (!root.isConnected) return;
   const els = [...root.querySelectorAll(".epv-fit")].filter((el) => el.getClientRects().length > 0);
-  const widths = els.map((el) => el.epvBox().getBoundingClientRect().width);
+  const widths = els.map((el) => el.getBoundingClientRect().width);
   els.forEach((el, i) => {
     if (!(el.epvChar > 0)) return;
     const columns = Math.max(16, Math.floor(widths[i] / el.epvChar) - 1);
@@ -1196,9 +1365,36 @@ function describe(p) {
   }
 }
 
-// `describe`, with a rule's text set as code.
+// Why a step or fact holds: `by` and the rule as written (or its name, if it
+// has one), with the action it used marked; or `describe`.
 function justification(ctx, p) {
-  return p.kind === "Rule" ? [h("span", { class: "epv-by" }, "by "), ruleText(ctx, p)] : [describe(p)];
+  if (p.kind !== "Rule") return [describe(p)];
+  const source = ruleSource(ctx, p);
+  const named = !p.name.trimStart().startsWith("(");
+  const rule = source && !named ? sourceView(source, { marks: actionMarks(source, p) }) : h("span", {}, ruleName(p));
+  return [h("span", { class: "epv-just" }, h("span", { class: "epv-by" }, "by"), rule)];
+}
+
+// The widest line of a rule as `justification` shows it, in characters.
+function ruleColumns(ctx, name) {
+  const source = ruleSource(ctx, { name });
+  if (!source || !name.trimStart().startsWith("(")) return name.length;
+  const indent = (line) => Math.min(source.column, line.length - line.trimStart().length);
+  return Math.max(...source.text.split("\n").map((line, i) => line.length - (i > 0 ? indent(line) : 0)));
+}
+
+// How many characters wide the side column must be to show every rule `root`
+// uses as written (and `describe`'s texts), "by" included.
+function justificationColumns(ctx, root) {
+  const names = new Set();
+  const seen = new Set([root]);
+  const stack = [root];
+  while (stack.length > 0) {
+    const p = stack.pop();
+    if (p.kind === "Rule" && !p.name.startsWith("@")) names.add(p.name);
+    for (const q of subproofs(p)) if (!seen.has(q)) seen.add(q), stack.push(q);
+  }
+  return Math.max("added at top level".length, ...[...names].map((name) => ruleColumns(ctx, name))) + 4;
 }
 
 function stepsText(n) {
@@ -1220,123 +1416,64 @@ function occurrences(term, subterms) {
   return highlights;
 }
 
-// Lays out an s-expression (an atom is a string, a list an array) into `box`
-// in `width` columns, Lisp style: a list on one line if it fits, else its head
-// and first element on the first line and the rest lined up under that
-// element (so a rewrite's left side sits above its right side), or under the
-// head plus two if the head is long. A keyword and its value (`:when (...)`)
-// start their own line, indented two, so a rewrite's conditions read like a
-// rule's query. `atom(s)` gives an atom's length and a function making its node.
-function layoutSexp(box, sexp, width, atom = (s) => [s.length, () => s]) {
-  const sizes = new Map();
-  const size = (node) => {
-    if (typeof node === "string") return atom(node)[0];
-    if (!sizes.has(node)) sizes.set(node, node.reduce((n, child) => n + size(child) + 1, 1));
-    return sizes.get(node);
+// A rule's source as written, a line per line (less the column it starts at),
+// long lines wrapping with a hanging indent. `bindings` maps a variable to a
+// function making the node shown for it; `marks` are ranges of the text to set
+// in a class, `{ start, end, class, title }`.
+function sourceView(source, { bindings, marks = [] } = {}) {
+  const box = h("span", { class: "epv-source" });
+  const token = new RegExp(FORM_TOKEN.source, "y");
+  const text = source.text;
+  let line;
+  let cur;
+  let mark = null;
+  const newLine = () => {
+    line = h("span", { class: "epv-source-line" });
+    box.append(line);
+    cur = line;
   };
-  // `trail` closing parentheses follow `node` on its last line.
-  const emit = (node, indent, trail) => {
-    if (typeof node === "string") return box.append(atom(node)[1]());
-    box.append("(");
-    const last = node.length - 1;
-    if (indent + size(node) + trail <= width) {
-      node.forEach((child, i) => {
-        if (i > 0) box.append(" ");
-        emit(child, indent, 0);
-      });
-    } else if (typeof node[0] !== "string") {
-      node.forEach((child, i) => {
-        if (i > 0) box.append("\n" + " ".repeat(indent + 1));
-        emit(child, indent + 1, i === last ? trail + 1 : 0);
+  // Text goes in the mark only from its first non-space on each line.
+  const put = (node, space) => {
+    if (mark && cur === line && !space) {
+      cur = h("span", { class: mark.class, title: mark.title });
+      line.append(cur);
+    }
+    cur.append(node);
+  };
+  newLine();
+  let afterOpen = false;
+  while (token.lastIndex < text.length) {
+    const start = token.lastIndex;
+    const t = token.exec(text)?.[0];
+    if (t === undefined) {
+      put(text.slice(start), false);
+      break;
+    }
+    mark = marks.find((m) => m.start === start) ?? mark;
+    if (/^\s/.test(t)) {
+      t.split("\n").forEach((part, i) => {
+        if (i > 0) {
+          newLine();
+          part = part.slice(Math.min(source.column, part.length - part.trimStart().length));
+        }
+        if (part) put(part, true);
       });
     } else {
-      const aligned = indent + node[0].length + 2;
-      // Aligned under the first element if that fits there, or fits nowhere.
-      const first = size(node[1] ?? "") + (last === 1 ? trail + 1 : 0);
-      const alignable = aligned + first <= width || indent + 2 + first > width;
-      const under = last > 0 && node[0].length <= 12 && aligned <= width - 12 && alignable ? aligned : indent + 2;
-      box.append(node[0]);
-      // The elements after the head, a keyword joined to the value after it.
-      const units = [];
-      for (let i = 1; i <= last; i++) {
-        const keyword = typeof node[i] === "string" && node[i].startsWith(":") && i < last;
-        units.push(keyword ? [node[i], node[++i]] : [node[i]]);
-      }
-      let column = indent + 1 + node[0].length;
-      units.forEach((unit, i) => {
-        const end = i === units.length - 1 ? trail + 1 : 0;
-        const length = unit.reduce((n, child) => n + size(child) + 1, -1);
-        // Elements share a line when the head is too long to align under.
-        const fits = under !== aligned && column + 1 + length + end <= width;
-        if (unit.length === 2) {
-          box.append("\n" + " ".repeat(indent + 2));
-          column = indent + 2;
-        } else if (under === aligned ? i === 0 : fits) {
-          box.append(" ");
-          column += 1;
-        } else {
-          box.append("\n" + " ".repeat(under));
-          column = under;
-        }
-        unit.forEach((child, j) => {
-          if (j > 0) box.append(" ");
-          emit(child, column + (j > 0 ? size(unit[0]) + 1 : 0), j === unit.length - 1 ? end : 0);
-        });
-        // After an element that took several lines, the next starts a line.
-        column = column + length + end <= width ? column + length : Infinity;
-      });
+      const variable = !afterOpen && t[0] !== '"' && t[0] !== ";" && t !== "(" && t !== ")" ? bindings?.get(t) : undefined;
+      put(variable ? variable() : t, false);
+      afterOpen = t === "(";
     }
-    box.append(")");
-  };
-  emit(sexp, 0, 0);
+    if (mark && token.lastIndex === mark.end) {
+      mark = null;
+      cur = line;
+    }
+  }
   return box;
-}
-
-/** A rule's text laid out in `width` columns, as the viewer shows it. */
-export function layoutRuleText(text, width) {
-  const sexp = ruleSexp({ name: text });
-  if (!sexp) return oneLine(text);
-  let out = "";
-  layoutSexp({ append: (...parts) => (out += parts.join("")) }, sexp, width);
-  return out;
-}
-
-// A rule's text, laid out to fit the side column. Rules named with `:name`
-// show their name.
-function ruleText(ctx, p) {
-  const sexp = ruleSexp(p);
-  if (!sexp) return h("span", {}, ruleName(p));
-  const el = h("span", { class: "epv-rule-text" });
-  // Leaves room for "by " before the rule.
-  const draw = (columns) => layoutSexp(el, sexp, Math.max(12, columns - 3));
-  return fitted(ctx, el, (columns) => (el.replaceChildren(), draw(columns)), { rule: true, box: () => el.parentElement ?? el });
 }
 
 // The variables a rule bound, without the ones egglog introduced.
 function ruleBindings(p) {
   return new Map(p.substitution.filter((e) => !e.variable.startsWith("@")).map((e) => [e.variable, e.term]));
-}
-
-// The rule's text parsed as an s-expression (an atom is a string, a list an
-// array), or null if its name is not its text.
-function ruleSexp(p) {
-  if (p.sexp !== undefined) return p.sexp;
-  p.sexp = null;
-  if (!p.name.trimStart().startsWith("(")) return null;
-  const stack = [[]];
-  const token = /\s+|;[^\n]*|"(?:[^"\\]|\\.)*"|[()]|[^\s()";]+/y;
-  while (token.lastIndex < p.name.length) {
-    const t = token.exec(p.name)?.[0];
-    if (t === undefined) return null;
-    if (t === "(") stack.push([]);
-    else if (t === ")") {
-      if (stack.length < 2) return null;
-      const list = stack.pop();
-      stack.at(-1).push(list);
-    } else if (!/^\s|^;/.test(t)) stack.at(-1).push(t);
-  }
-  if (stack.length === 1 && stack[0].length === 1) p.sexp = stack[0][0];
-  return p.sexp;
 }
 
 // A variable's binding on one line, as `[length, node]`. A long term egglog's
@@ -1360,9 +1497,9 @@ function bindingTerm(ctx, term) {
 
 const VARIABLE_COLORS = 6;
 
-// What a rule bound its variables to: its text with each variable replaced by
-// `variable: term`, each variable in its own color, laid out like egglog prints
-// s-expressions. A rule named with `:name` lists its bindings that way.
+// What a rule bound its variables to: its source with each variable replaced by
+// `variable: term`, each variable in its own color. Without the source (a rule
+// with a `:name` when the program is not given), its bindings in a list.
 function substitutionView(ctx, p) {
   const bindings = ruleBindings(p);
   if (bindings.size === 0) return null;
@@ -1372,13 +1509,14 @@ function substitutionView(ctx, p) {
     return h("span", { class: `epv-binding ${color}` }, h("span", { class: "epv-binding-var" }, `${variable}:`), " ", node());
   };
   const box = h("span", { class: "epv-sexp epv-instantiated" });
-  const sexp = ruleSexp(p);
-  if (!sexp) {
+  const source = ruleSource(ctx, p);
+  if (!source) {
     [...bindings.keys()].forEach((v, i) => box.append(i > 0 ? "  " : "", binding(v)));
     return box;
   }
-  const atom = (s) => (terms.has(s) ? [s.length + 2 + terms.get(s)[0], () => binding(s)] : [s.length, () => s]);
-  return fitted(ctx, box, (columns) => (box.replaceChildren(), layoutSexp(box, sexp, columns, atom)));
+  const nodes = new Map([...bindings.keys()].map((v) => [v, () => binding(v)]));
+  box.append(sourceView(source, { bindings: nodes, marks: actionMarks(source, p) }));
+  return box;
 }
 
 // The substitution under a heading; behind its own toggle unless it is all
@@ -1454,7 +1592,13 @@ function stepView(ctx, item, sameRule = false) {
   const p = item.proof;
   const reversed = item.direction < 0;
   const why = sameRule ? [h("span", { class: "epv-by", title: ruleName(p) }, "by the same rule")] : justification(ctx, p);
-  const r = termRow(ctx, item.to, "=", [reversed ? "← " : null, ...why]);
+  if (reversed) {
+    // The arrow goes with "by", so the rule stays beside them.
+    const by = typeof why[0] === "string" ? null : why[0].matches(".epv-by") ? why[0] : why[0].querySelector(".epv-by");
+    if (by) by.prepend("← ");
+    else why.unshift("← ");
+  }
+  const r = termRow(ctx, item.to, "=", why);
   if (reversed) r.title = "the rule was applied right to left";
   const view = h("div", { class: "epv-step" }, r);
   Object.assign(view, { epvSegment: item, epvToRow: r });
@@ -1633,39 +1777,36 @@ function proofView(ctx, root) {
   return isReflexive(root) ? factView(ctx, root, { open: true }) : chainView(ctx, root);
 }
 
-// How many columns of monospace text fit in a row's term cell and side column
-// in `el`, how many one level of indentation takes, and how wide a character of
-// each font is. Measured from a row.
-function measure(el) {
+// How many columns of monospace text fit in a row's term cell in `el`, how many
+// one level of indentation takes, and how wide a character is, with a side
+// column `whyColumns` characters of a rule wide (as `why`, a CSS length).
+// Measured from a row.
+function measure(el, whyColumns) {
   const probe = (cls) => h("span", { class: cls, style: "position: absolute; visibility: hidden; white-space: pre" }, "0".repeat(40));
-  const [termProbe, ruleProbe] = [probe("epv-sexp"), probe("epv-rule-text")];
+  const [termProbe, ruleProbe] = [probe("epv-sexp"), probe("epv-source")];
   const r = row("=", [termProbe], [ruleProbe]);
   const body = h("div", { class: "epv-body" }, h("div", {}, "0"));
   const box = h("div", { class: "epv" }, r, body);
   el.append(box);
-  const char = termProbe.getBoundingClientRect().width / 40;
   const ruleChar = ruleProbe.getBoundingClientRect().width / 40;
+  const why = ruleChar > 0 ? `${Math.ceil(whyColumns * ruleChar)}px` : undefined;
+  if (why) box.style.setProperty("--epv-why", why);
+  const char = termProbe.getBoundingClientRect().width / 40;
   const cell = r.children[2].getBoundingClientRect().width;
-  const why = r.children[3].getBoundingClientRect().width;
   const indent = body.firstChild.getBoundingClientRect().left - box.getBoundingClientRect().left;
   box.remove();
-  if (!(char > 0)) return { width: 80, ruleWidth: 40, indent: 3, char: 0, ruleChar: 0 };
-  return {
-    width: Math.max(16, Math.floor(cell / char) - 1),
-    ruleWidth: Math.max(16, Math.floor(why / ruleChar) - 1),
-    indent: Math.ceil(indent / char),
-    char,
-    ruleChar,
-  };
+  if (!(char > 0)) return { width: 80, indent: 3, char: 0 };
+  return { width: Math.max(16, Math.floor(cell / char) - 1), indent: Math.ceil(indent / char), char, why };
 }
 
 /**
  * Renders the proof printed by one `prove` command into `target` (an element or
  * its id), replacing its contents. Terms are laid out in `width` columns (by
- * default, what fits in `target`). Returns the parsed proof, or null (after
- * showing the error) if the text could not be parsed.
+ * default, what fits in `target`). `program`, the egglog program's text, lets
+ * the viewer show rules given a `:name` and function rows. Returns the parsed
+ * proof, or null (after showing the error) if the text could not be parsed.
  */
-export function mount(target, proofText, { renderTerm = renderTermDefault, width } = {}) {
+export function mount(target, proofText, { renderTerm = renderTermDefault, width, program } = {}) {
   const el = typeof target === "string" ? document.getElementById(target) : target;
   if (!el) throw new Error(`egglog proof viewer: no element ${target}`);
   injectStyle(el.ownerDocument);
@@ -1676,10 +1817,13 @@ export function mount(target, proofText, { renderTerm = renderTermDefault, width
     el.replaceChildren(h("div", { class: "epv epv-error" }, `Could not read the proof: ${e.message}`), h("pre", {}, proofText));
     return null;
   }
-  const columns = measure(el);
-  const ctx = { renderTerm, auto: { budget: AUTO_BUDGET }, labels: new Map(), names: root.termNames, ...columns };
+  const info = program ? readProgram(program) : null;
+  const ctx = { renderTerm, auto: { budget: AUTO_BUDGET }, labels: new Map(), names: root.termNames, program: info, functions: info?.functions, sources: new Map() };
+  Object.assign(ctx, measure(el, justificationColumns(ctx, root)));
   if (width !== undefined) Object.assign(ctx, { width, fixedWidth: true });
   const view = h("div", { class: "epv" }, proofView(ctx, root));
+  // The side column fits the widest rule, up to half the viewer.
+  if (ctx.why) view.style.setProperty("--epv-why", ctx.why);
   el.replaceChildren(view);
   fit(view);
   // Lays the proof out again when the viewer changes width.

@@ -11,21 +11,25 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
+  app,
   chainItems,
   chainOutline,
+  findRule,
   flatten,
   isReflexive,
-  layoutRuleText,
   layoutTermText,
   openSegment,
   parseProof,
+  readProgram,
   ruleShape,
   stepCount,
   subproofs,
   termToString,
+  usedAction,
 } from "../egglog-proof-viewer.mjs";
 
-const snapshots = join(dirname(fileURLToPath(import.meta.url)), "../../tests/snapshots");
+const tests = join(dirname(fileURLToPath(import.meta.url)), "../../tests");
+const snapshots = join(tests, "snapshots");
 
 /** Proof texts from the insta snapshots (one proof each), grouped by example name. */
 function fixtures() {
@@ -37,6 +41,17 @@ function fixtures() {
     const proof = readFileSync(join(snapshots, file), "utf8").split(/^---$/m).slice(2).join("---");
     if (!result.has(match[1])) result.set(match[1], []);
     result.get(match[1]).push(proof);
+  }
+  return result;
+}
+
+/** The programs that printed the fixtures, by example name. */
+function programs() {
+  const result = new Map();
+  for (const dir of ["proofs", "web-demo/proofs"]) {
+    for (const file of readdirSync(join(tests, dir))) {
+      if (file.endsWith(".egg")) result.set(file.slice(0, -4).replaceAll("-", "_"), readFileSync(join(tests, dir, file), "utf8"));
+    }
   }
   return result;
 }
@@ -351,29 +366,64 @@ test("terms are laid out like egglog prints them", () => {
   );
 });
 
-test("rules are laid out like Lisp, a rewrite's left side above its right side", () => {
-  assert.equal(
-    layoutRuleText("(rewrite (Mul a (Add b c)) (Add (Mul a b) (Mul a c)))", 38),
-    ["(rewrite (Mul a (Add b c))", "         (Add (Mul a b) (Mul a c)))"].join("\n"),
-  );
-  // `:when` conditions get their own lines, listed like a rule's query.
-  assert.equal(
-    layoutRuleText("(rewrite (Add a b) (Sub a (Neg b)) :when ((= (lo a) 0) (> (hi b) 3) (!= a b)))", 38),
-    ["(rewrite (Add a b)", "         (Sub a (Neg b))", "  :when ((= (lo a) 0)", "         (> (hi b) 3)", "         (!= a b)))"].join("\n"),
-  );
-  assert.equal(layoutRuleText("a rule with a :name", 10), "a rule with a :name");
-  // No line runs past the width, closing parentheses included.
-  for (const proofs of fixtures().values()) {
+test("rules are found in the program that printed the proof, as written", () => {
+  const sources = programs();
+  for (const [name, proofs] of fixtures()) {
+    const program = readProgram(sources.get(name));
     for (const text of proofs) {
       for (const p of allProofs(parseProof(text))) {
-        if (p.kind !== "Rule" || !p.name.startsWith("(")) continue;
-        for (const width of [30, 40, 60]) {
-          const lines = layoutRuleText(p.name, width).split("\n");
-          assert.ok(lines.every((line) => line.length <= width), `${p.name} at ${width}:\n${lines.join("\n")}`);
-        }
+        if (p.kind !== "Rule" || p.name.startsWith("@") || p.name.includes("prove_exists_rule")) continue;
+        const source = findRule(program, p.name);
+        assert.ok(source, `${name}: ${p.name}`);
+        assert.ok(sources.get(name).includes(source.text));
       }
     }
   }
+  // Rules without `:name` are named by egglog's printed form: `"` as `'`, each
+  // `_` a fresh variable, and keyword arguments in its own order.
+  const program = readProgram(`
+(function lo (Math) i64 :merge (min old new))
+(rule ((= a (Var _)) (= s "x"))
+      ((union a (Add a (Const 0))))
+      :name   "add zero")
+(rewrite (Mul a b) (Mul b a) :ruleset fold :when ((> (lo a) 0)))
+(datatype Math (Num i64))`);
+  assert.deepEqual([...program.functions], [["lo", 1]]);
+  assert.equal(findRule(program, "add zero").text.split("\n").length, 3);
+  assert.equal(findRule(program, "add zero").column, 0);
+  const rewrite = findRule(program, "(rewrite (Mul a b) (Mul b a) :when ((> (lo a) 0)) :ruleset fold)");
+  assert.equal(rewrite.text, "(rewrite (Mul a b) (Mul b a) :ruleset fold :when ((> (lo a) 0)))");
+  assert.equal(findRule(readProgram('(rule ((= a (Var _ "x"))) ((A a)))'), "(rule ((= a (Var @__3 'x')))\n      ((A a))\n       )")?.text, '(rule ((= a (Var _ "x"))) ((A a)))');
+  assert.equal(findRule(program, "a name not in the program"), null);
+});
+
+test("a rule with several actions marks the one that produced the step's fact", () => {
+  const rule = "(rule ((= e (Add x y)))\n      ((union e (Add y x))\n       (union e (Mul x y))\n       (set (lo e) 1)))";
+  const proof = (lhs, rhs, bindings) => ({
+    lhs,
+    rhs,
+    substitution: Object.entries(bindings).map(([variable, term]) => ({ variable, term })),
+  });
+  const [x, y] = [app("X", []), app("Y", [])];
+  const e = app("Add", [x, y]);
+  const bindings = { e, x, y };
+  assert.equal(usedAction(rule, proof(e, app("Mul", [x, y]), bindings)), "(union e (Mul x y))");
+  assert.equal(usedAction(rule, proof(app("Add", [y, x]), e, bindings)), "(union e (Add y x))");
+  const row = parseProof("(Fiat (= (lo (Add (X) (Y)) 1) (lo (Add (X) (Y)) 1)))");
+  assert.equal(usedAction(rule, proof(row.lhs, row.rhs, bindings)), "(set (lo e) 1)");
+  // Nothing to mark when the rule has one action, or no action matches.
+  assert.equal(usedAction("(rule ((= e (Add x y))) ((union e (Add y x))))", proof(app("Add", [y, x]), e, bindings)), null);
+  assert.equal(usedAction(rule, proof(e, x, bindings)), null);
+});
+
+test("a function's row is shown as its inputs, an arrow, and its output", () => {
+  const functions = new Map([["lo", 1]]);
+  const row = parseProof("(Fiat (= (lo (Add (X) (Y)) 1) (lo (Add (X) (Y)) 1)))").lhs;
+  assert.equal(layoutTermText(row, { functions }), "(lo (Add (X) (Y))) -> 1");
+  assert.equal(layoutTermText(row, { functions, width: 16 }), "(lo\n  (Add (X) (Y)))\n-> 1");
+  // A constructor, or a call without its output, is a plain term.
+  assert.equal(layoutTermText(row, {}), "(lo (Add (X) (Y)) 1)");
+  assert.equal(layoutTermText(app("lo", [app("X", [])]), { functions }), "(lo (X))");
 });
 
 test("long subterms egglog's printer named are shown by name when a term does not fit", () => {

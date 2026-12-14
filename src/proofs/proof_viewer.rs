@@ -22,27 +22,43 @@ const PAGE_HEAD: &str = r#"<!DOCTYPE html>
 <details><summary>Proof text</summary><pre id="proof-text">
 "#;
 
-const PAGE_MIDDLE: &str = r#"</pre></details>
+const PAGE_PROGRAM: &str = r#"</pre></details>
+<pre id="program-text" hidden>
+"#;
+
+const PAGE_MIDDLE: &str = r#"</pre>
 <script type="module">
 "#;
 
 const PAGE_TAIL: &str = r#"
-mount("proof", document.getElementById("proof-text").textContent);
+const text = (id) => document.getElementById(id).textContent;
+mount("proof", text("proof-text"), { program: text("program-text") });
 </script>
 </body>
 </html>
 "#;
 
 /// A self-contained HTML page that renders `proof_text`, the output of a
-/// `prove` command, with the default term renderer.
-pub(crate) fn proof_html(proof_text: &str) -> String {
-    // The proof text goes in a <pre> as escaped HTML; the page reads it back
-    // from there. (The parser drops the newline that starts PAGE_HEAD's <pre>.)
-    let escaped = proof_text
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;");
-    [PAGE_HEAD, &escaped, PAGE_MIDDLE, VIEWER_JS, PAGE_TAIL].concat()
+/// `prove` command, with the default term renderer. `program` is the egglog
+/// program that printed it.
+pub(crate) fn proof_html(proof_text: &str, program: &str) -> String {
+    // The texts go in <pre>s as escaped HTML; the page reads them back from
+    // there. (The parser drops the newline that starts a <pre>.)
+    let escape = |text: &str| {
+        text.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    };
+    [
+        PAGE_HEAD,
+        &escape(proof_text),
+        PAGE_PROGRAM,
+        &escape(program),
+        PAGE_MIDDLE,
+        VIEWER_JS,
+        PAGE_TAIL,
+    ]
+    .concat()
 }
 
 #[cfg(test)]
@@ -56,8 +72,12 @@ mod tests {
 
     #[test]
     fn proof_text_is_escaped() {
-        let page = proof_html("(Fiat (= \"</script>&\" \"</script>&\"))");
+        let page = proof_html(
+            "(Fiat (= \"</script>&\" \"</script>&\"))",
+            "(check (= \"</script>&\" \"</script>&\"))",
+        );
         assert_eq!(page.matches("</script>").count(), 1);
         assert!(page.contains("(Fiat (= \"&lt;/script&gt;&amp;\" \"&lt;/script&gt;&amp;\"))"));
+        assert!(page.contains("(check (= \"&lt;/script&gt;&amp;\" \"&lt;/script&gt;&amp;\"))"));
     }
 }

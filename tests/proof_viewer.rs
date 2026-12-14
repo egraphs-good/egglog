@@ -70,11 +70,15 @@ fn prove_html_writes_proof_page() {
     let page = std::fs::read_to_string(dir.join("proof.html")).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
     assert!(page.contains(egglog::proof::VIEWER_JS));
-    let escaped = proof_text
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;");
-    assert!(page.contains(&escaped));
+    let escape = |text: &str| {
+        text.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    };
+    assert!(page.contains(&escape(&proof_text)));
+    // The page carries the program, run in an earlier call, for the viewer to
+    // show its rules as written.
+    assert!(page.contains(&escape(PROGRAM)));
 }
 
 #[test]
