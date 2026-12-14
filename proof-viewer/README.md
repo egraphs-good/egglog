@@ -4,7 +4,9 @@ An interactive view of the proofs printed by egglog's `prove` command.
 
 - **Equalities** read like term rewriting: a chain of terms, each obtained from
   the one before by one step (a rule, given fact, merge, or container
-  normalization) applied to the highlighted subterm. Symmetry, transitivity,
+  normalization) applied to the highlighted subterm. As in a calculational
+  proof, the rule sits on its own line between the two terms, so it is shown
+  in full. Symmetry, transitivity,
   and congruence are flattened. When egglog applied a rule to a term equal to
   the one in the chain, the steps to that term come first. Detours back to an
   earlier term are left out.
@@ -18,8 +20,8 @@ An interactive view of the proofs printed by egglog's `prove` command.
   otherwise one argument per line. In a term too big for one line, long
   subterms that egglog's printer named with `let` (because they are repeated)
   are shown by that name; click a name to see the subterm.
-- **Steps** expand to the rule, with each variable colored the same in the rule
-  text and in the instance it rewrote, then any other conditions and the full
+- **Steps** expand to the instance they rewrote, with each variable colored the
+  same in the rule and in the instance, then any other conditions and the full
   substitution.
 - **Facts** (a relation holding, or a term existing) are a derivation tree.
 
@@ -61,6 +63,7 @@ prints; serve that text as the module (or load it from a `Blob` URL).
 
 ## Tests
 
-`node --test proof-viewer/test/` checks parsing, outlines, and term layout against the
-proofs snapshotted by `tests/proof_viewer.rs`. If egglog's proof printing
-changes, update those snapshots with `cargo insta` and rerun the node tests.
+`make test` runs `node --test proof-viewer/test/*.test.mjs` (Node 18+), which checks
+parsing, outlines, and term layout against the proofs snapshotted by
+`tests/proof_viewer.rs`. If egglog's proof printing changes, update those
+snapshots with `cargo insta` and rerun the node tests.

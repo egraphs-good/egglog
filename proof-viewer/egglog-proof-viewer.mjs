@@ -866,6 +866,7 @@ const VARIABLE_COLORS = 6;
 
 const STYLE = `
 .epv { line-height: 1.5; }
+.epv [hidden] { display: none; }
 .epv-sexp { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.92em; white-space: pre-wrap; overflow-wrap: anywhere; }
 .epv-hl { background: rgba(250, 204, 21, 0.45); border-radius: 3px; }
 .epv-v0 { background: rgba(59, 130, 246, 0.25); border-radius: 3px; }
@@ -875,15 +876,17 @@ const STYLE = `
 .epv-v4 { background: rgba(249, 115, 22, 0.28); border-radius: 3px; }
 .epv-v5 { background: rgba(20, 184, 166, 0.28); border-radius: 3px; }
 .epv-name { cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; color: #2563eb; }
-.epv-row { display: grid; grid-template-columns: 1.5em minmax(0, 1fr) minmax(0, max-content); gap: 0.75em; align-items: baseline; padding: 1px 4px; }
-.epv-step > summary, .epv-collapsed, .epv-toggle { cursor: pointer; list-style: none; }
-.epv-step > summary::-webkit-details-marker { display: none; }
-.epv-step > summary:hover, .epv-collapsed:hover, .epv-toggle:hover, .epv-node > summary:hover { background: rgba(127, 127, 127, 0.1); }
+.epv-row { display: grid; grid-template-columns: 1.5em minmax(0, 1fr); gap: 0.75em; align-items: baseline; padding: 1px 4px; }
+.epv-hint[aria-expanded] { cursor: pointer; }
+.epv-hint[aria-expanded]:hover, .epv-node > summary:hover { background: rgba(127, 127, 127, 0.1); }
 .epv-rel { opacity: 0.6; text-align: center; }
-.epv-why { opacity: 0.75; font-size: 0.85em; max-width: 30ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.epv-step > summary .epv-why::before, .epv-collapsed .epv-why::before { content: "\\25B8  "; }
-.epv-step[open] > summary .epv-why::before { content: "\\25BE  "; }
-.epv-toggle { font-size: 0.85em; opacity: 0.75; }
+.epv-why { font-size: 0.85em; overflow-wrap: anywhere; }
+.epv-why::before { content: ""; display: inline-block; width: 1.4em; opacity: 0.75; }
+.epv-hint[aria-expanded="false"] .epv-why::before { content: "\\25B8"; }
+.epv-hint[aria-expanded="true"] .epv-why::before { content: "\\25BE"; }
+.epv-rule-text { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.epv-hint[aria-expanded="false"] .epv-var { background: none; }
+.epv-steps { opacity: 0.75; }
 .epv-group-body { margin-left: 0.75em; padding-left: 0.5em; border-left: 2px solid rgba(127, 127, 127, 0.3); }
 .epv-label { display: inline-block; font-size: 0.75em; padding: 0 4px; margin-right: 6px; border: 1px solid rgba(127, 127, 127, 0.5); border-radius: 3px; opacity: 0.8; }
 .epv-body { margin: 2px 0 8px 2em; padding-left: 0.75em; border-left: 2px solid rgba(127, 127, 127, 0.3); }
@@ -891,7 +894,6 @@ const STYLE = `
 .epv-line { padding: 1px 4px; }
 .epv-muted { opacity: 0.7; }
 .epv-error { color: #c00; }
-.epv-rule { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.9em; white-space: pre-wrap; margin: 2px 0; }
 .epv-instance { margin: 2px 0; }
 .epv-subst > summary { cursor: pointer; opacity: 0.7; font-size: 0.85em; }
 .epv-subst td { padding: 0 0.75em 0 0; vertical-align: baseline; }
@@ -1034,15 +1036,15 @@ function variableHighlights(term, variables) {
 }
 
 // The rule's text with its variables colored, if the name is the rule itself.
+// A rule's text, with each variable in its color class. Rules named with
+// `:name` show their name.
 function ruleText(p, variables) {
-  const box = h("div", { class: "epv-rule" });
-  if (!p.name.trimStart().startsWith("(")) {
-    box.append(p.name);
-    return box;
-  }
+  const name = oneLine(p.name);
+  if (!name.startsWith("(")) return h("span", {}, name);
+  const box = h("span", { class: "epv-rule-text" });
   const classes = new Map(variables.map((v) => [v.variable, v.class]));
-  for (const piece of p.name.split(/([\s()]+)/)) {
-    box.append(classes.has(piece) ? h("span", { class: classes.get(piece) }, piece) : piece);
+  for (const piece of name.split(/([\s()]+)/)) {
+    box.append(classes.has(piece) ? h("span", { class: `epv-var ${classes.get(piece)}` }, piece) : piece);
   }
   return box;
 }
@@ -1080,14 +1082,13 @@ function autoExpand(ctx, n, limit) {
   return true;
 }
 
-// What a rule step expands to: the rule and the instance it rewrote, with
-// matching colors for each variable, then its conditions and substitution.
+// What a rule step expands to: the instance it rewrote, colored like the
+// rule's variables, then its conditions and substitution.
 function stepDetails(ctx, item) {
   const p = item.proof;
   const body = h("div", { class: "epv-body" });
   if (p.kind === "Rule") {
     const variables = ruleVariables(p);
-    body.append(ruleText(p, variables));
     const [left, right] = item.direction < 0 ? [item.result, item.redex] : [item.redex, item.result];
     const arrow = item.direction === 0 ? " = " : " → ";
     const leftView = renderTerm(ctx, left, variableHighlights(left, variables));
@@ -1111,47 +1112,72 @@ function stepDetails(ctx, item) {
   return body;
 }
 
+// The line between two terms saying why they are equal, like a hint in a
+// calculational proof. If `toggle` is given, the line opens and closes it.
+function hintRow(content, title, toggle) {
+  const row = h("div", { class: "epv-row epv-hint", title }, h("span", { class: "epv-rel" }, "="), h("span", { class: "epv-why" }, ...content));
+  if (toggle) {
+    row.setAttribute("role", "button");
+    row.setAttribute("tabindex", "0");
+    row.setAttribute("aria-expanded", "false");
+    onActivate(row, toggle);
+  }
+  return row;
+}
+
+function termRow(ctx, term, highlights) {
+  return h("div", { class: "epv-row" }, h("span", { class: "epv-rel" }), h("span", {}, renderTerm(ctx, term, highlights)));
+}
+
+// One step: why it holds, then the term it rewrites to. Opening a rule or
+// merge step shows its details between the two.
 function stepView(ctx, item) {
   const p = item.proof;
-  const title = describe(p) + (item.direction < 0 ? " (applied right to left)" : "");
-  const cells = [
-    h("span", { class: "epv-rel" }, "="),
-    h("span", {}, renderTerm(ctx, item.to, changed(item))),
-    h("span", { class: "epv-why", title }, item.direction < 0 ? "← " : "", describe(p)),
-  ];
-  if (p.kind !== "Rule" && p.kind !== "Merge") return h("div", { class: "epv-row" }, ...cells);
-  return lazyDetails({ class: "epv-step" }, h("summary", { class: "epv-row" }, ...cells), () => stepDetails(ctx, item));
+  const reversed = item.direction < 0;
+  const why = p.kind === "Rule" ? ruleText(p, ruleVariables(p)) : describe(p);
+  const title = reversed ? "applied right to left" : undefined;
+  const view = h("div", { class: "epv-step" });
+  let body = null;
+  const toggle =
+    p.kind === "Rule" || p.kind === "Merge"
+      ? () => {
+          const open = hint.getAttribute("aria-expanded") !== "true";
+          hint.setAttribute("aria-expanded", String(open));
+          if (!body) {
+            body = stepDetails(ctx, item);
+            hint.after(body);
+          }
+          body.hidden = !open;
+        }
+      : undefined;
+  const hint = hintRow([reversed ? "← " : "", why], title, toggle);
+  view.append(hint, termRow(ctx, item.to, changed(item)));
+  return view;
 }
 
 function segmentView(ctx, segment) {
-  return segment.type === "step" ? stepView(ctx, segment) : groupView(ctx, segment, false);
+  return segment.type === "step" ? stepView(ctx, segment) : groupView(ctx, segment);
 }
 
-// Several steps: one row, to the term they end at, until opened.
-function groupView(ctx, segment, open) {
+// Several steps: one line with their count, then the term they end at. Opened,
+// the steps replace the term.
+function groupView(ctx, segment) {
   const badge = segment.type === "group" ? labelBadge(ctx, segment.proof) : null;
-  let view;
-  if (open) {
-    const head = h(
-      "div",
-      { class: "epv-row epv-toggle", role: "button", tabindex: "0", "aria-expanded": "true", title: "hide these steps" },
-      h("span", { class: "epv-rel" }),
-      h("span", {}, "▾ ", badge, stepsText(segment.steps)),
-    );
-    const body = h("div", { class: "epv-group-body" });
-    for (const s of openSegment(segment)) body.append(segmentView(ctx, s));
-    view = h("div", { class: "epv-group" }, head, body);
-    onActivate(head, () => view.replaceWith(groupView(ctx, segment, false)));
-  } else {
-    view = h(
-      "div",
-      { class: "epv-row epv-collapsed", role: "button", tabindex: "0", "aria-expanded": "false", title: "show these steps" },
-      h("span", { class: "epv-rel" }, "="),
-      h("span", {}, renderTerm(ctx, segment.to, changed(segment))),
-      h("span", { class: "epv-why" }, badge, stepsText(segment.steps)),
-    );
-    onActivate(view, () => view.replaceWith(groupView(ctx, segment, true)));
-  }
+  const view = h("div", { class: "epv-group" });
+  const to = termRow(ctx, segment.to, changed(segment));
+  let body = null;
+  const hint = hintRow([badge, h("span", { class: "epv-steps" }, stepsText(segment.steps))], undefined, () => {
+    const open = hint.getAttribute("aria-expanded") !== "true";
+    hint.setAttribute("aria-expanded", String(open));
+    if (!body) {
+      body = h("div", { class: "epv-group-body" });
+      for (const s of openSegment(segment)) body.append(segmentView(ctx, s));
+      view.append(body);
+    }
+    body.hidden = !open;
+    to.hidden = open;
+  });
+  view.append(hint, to);
   return view;
 }
 
@@ -1161,7 +1187,7 @@ function chainView(ctx, p) {
   if (stepCount(p) <= 10000n && !flatten(p).connected) {
     view.append(h("div", { class: "epv-error" }, "Warning: the steps of this proof do not connect."));
   }
-  view.append(h("div", { class: "epv-row" }, h("span", { class: "epv-rel" }), h("span", {}, renderTerm(ctx, p.lhs))));
+  view.append(termRow(ctx, p.lhs));
   for (const segment of chainOutline(p)) view.append(segmentView(ctx, segment));
   return view;
 }
@@ -1256,8 +1282,8 @@ function measureWidth(el) {
   const column = probe.getBoundingClientRect().width / 40;
   probe.remove();
   const columns = column > 0 ? Math.floor(el.clientWidth / column) : 0;
-  // Leave room for the "=" and justification columns.
-  return columns > 0 ? Math.max(30, Math.min(100, columns - 38)) : 80;
+  // Leave room for the "=" column.
+  return columns > 0 ? Math.max(30, Math.min(100, columns - 6)) : 80;
 }
 
 /**
