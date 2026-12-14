@@ -886,7 +886,7 @@ const STYLE = `
 .epv-chain { position: relative; }
 .epv-arrows { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
 .epv-name { cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; color: #2563eb; }
-.epv-row { display: grid; grid-template-columns: 1em 1em minmax(0, 1fr) min(37cqw, 44ch); column-gap: 0.5em; align-items: baseline; padding: 2px 4px; }
+.epv-row { display: grid; grid-template-columns: 1em 1em minmax(0, 1fr) min(42cqw, 48ch); column-gap: 0.5em; align-items: baseline; padding: 2px 4px; }
 @container (max-width: 560px) {
   .epv-row { grid-template-columns: 1em 1em minmax(0, 1fr); }
   .epv-why, .epv-wide { grid-column: 3; }
@@ -900,7 +900,7 @@ const STYLE = `
 .epv-rel { opacity: 0.6; text-align: center; }
 .epv-why { font-size: 0.85em; overflow-wrap: anywhere; }
 .epv-by { opacity: 0.6; }
-.epv-rule-text { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; display: inline-block; vertical-align: top; white-space: pre-wrap; overflow-wrap: anywhere; }
+.epv-rule-text { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.94em; display: inline-block; vertical-align: top; white-space: pre-wrap; overflow-wrap: anywhere; }
 .epv-steps { opacity: 0.75; }
 .epv-matched { margin-left: 1.5em; }
 .epv-group-body, .epv-body { margin: 2px 0 6px 1.5em; padding-left: 0.5em; border-left: 2px solid rgba(127, 127, 127, 0.3); }
@@ -1251,7 +1251,10 @@ function layoutSexp(box, sexp, width, atom = (s) => [s.length, () => s]) {
       });
     } else {
       const aligned = indent + node[0].length + 2;
-      const under = last > 0 && node[0].length <= 12 && aligned <= width - 12 ? aligned : indent + 2;
+      // Aligned under the first element if that fits there, or fits nowhere.
+      const first = size(node[1] ?? "") + (last === 1 ? trail + 1 : 0);
+      const alignable = aligned + first <= width || indent + 2 + first > width;
+      const under = last > 0 && node[0].length <= 12 && aligned <= width - 12 && alignable ? aligned : indent + 2;
       box.append(node[0]);
       // The elements after the head, a keyword joined to the value after it.
       const units = [];
@@ -1263,8 +1266,8 @@ function layoutSexp(box, sexp, width, atom = (s) => [s.length, () => s]) {
       units.forEach((unit, i) => {
         const end = i === units.length - 1 ? trail + 1 : 0;
         const length = unit.reduce((n, child) => n + size(child) + 1, -1);
-        // Short elements share a line when the head is too long to align under.
-        const fits = under !== aligned && column + 1 + length + end <= width && units.every((u) => u.every((c) => typeof c === "string"));
+        // Elements share a line when the head is too long to align under.
+        const fits = under !== aligned && column + 1 + length + end <= width;
         if (unit.length === 2) {
           box.append("\n" + " ".repeat(indent + 2));
           column = indent + 2;
@@ -1279,7 +1282,8 @@ function layoutSexp(box, sexp, width, atom = (s) => [s.length, () => s]) {
           if (j > 0) box.append(" ");
           emit(child, column + (j > 0 ? size(unit[0]) + 1 : 0), j === unit.length - 1 ? end : 0);
         });
-        column += length;
+        // After an element that took several lines, the next starts a line.
+        column = column + length + end <= width ? column + length : Infinity;
       });
     }
     box.append(")");
@@ -1303,8 +1307,8 @@ function ruleText(ctx, p) {
   const sexp = ruleSexp(p);
   if (!sexp) return h("span", {}, ruleName(p));
   const el = h("span", { class: "epv-rule-text" });
-  // Leaves room for "by " and an arrow before the rule.
-  const draw = (columns) => layoutSexp(el, sexp, Math.max(12, columns - 4));
+  // Leaves room for "by " before the rule.
+  const draw = (columns) => layoutSexp(el, sexp, Math.max(12, columns - 3));
   return fitted(ctx, el, (columns) => (el.replaceChildren(), draw(columns)), { rule: true, box: () => el.parentElement ?? el });
 }
 
