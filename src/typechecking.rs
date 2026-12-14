@@ -1119,6 +1119,13 @@ impl TypeInfo {
         self.primitives.get(sym).map(Vec::as_slice)
     }
 
+    /// Iterate over the names of registered primitives in unspecified order.
+    /// Each name appears once, even if it has multiple overloads. Names that
+    /// are only reserved by a presort are excluded until they are registered.
+    pub fn primitive_names(&self) -> impl Iterator<Item = &str> {
+        self.primitives.keys().map(String::as_str)
+    }
+
     pub fn is_primitive(&self, sym: &str) -> bool {
         self.primitives.contains_key(sym) || self.reserved_primitives.contains(sym)
     }
@@ -1260,6 +1267,29 @@ pub enum TypeError {
 #[cfg(test)]
 mod test {
     use crate::{EGraph, Error, typechecking::TypeError};
+
+    #[test]
+    fn test_primitive_names() {
+        let mut egraph = EGraph::default();
+        let type_info = egraph.type_info();
+        assert!(type_info.primitive_names().any(|name| name == "+"));
+        assert!(type_info.is_primitive("vec-length"));
+        assert!(!type_info.primitive_names().any(|name| name == "vec-length"));
+
+        egraph
+            .parse_and_run_program(None, "(sort IVec (Vec i64)) (sort SVec (Vec String))")
+            .unwrap();
+
+        let type_info = egraph.type_info();
+        assert_eq!(type_info.get_prims("vec-length").unwrap().len(), 2);
+        assert_eq!(
+            type_info
+                .primitive_names()
+                .filter(|name| *name == "vec-length")
+                .count(),
+            1
+        );
+    }
 
     #[test]
     fn test_arity_mismatch() {
