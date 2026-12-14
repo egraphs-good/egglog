@@ -18,8 +18,8 @@
 // parsed term, `{ kind: "app", op, args }` or `{ kind: "lit", type, text }`,
 // and returns a DOM node or a plain-text string. `highlights` lists
 // `{ path, class }`: `path` is the child indices of a subterm, `class` is
-// `epv-hl` for the subterm a step rewrote or `epv-v0` ... `epv-v5` for a rule
-// variable's binding. The default renders s-expressions laid out like egglog
+// `epv-from` for the subterm the next step rewrites, or `epv-to` for the subterm
+// the step above produced. The default renders s-expressions laid out like egglog
 // prints them, in `width` columns, showing long repeated subterms by the
 // names egglog's printer gave them (`names` maps a term's `key` to its name).
 
@@ -404,6 +404,7 @@ export function ruleShape(p) {
     from,
     to,
     direction: matchedFrom === matchedTo ? 0 : matchedFrom ? 1 : -1,
+    matched: matchedFrom || matchedTo,
     conditions,
   };
   return p.shape;
@@ -732,12 +733,23 @@ function layout(segments) {
  * BigInt); `openSegment` gives their own outline.
  */
 export function chainOutline(p, reversed = false, place = TOP) {
-  return layout(pieces({ proof: p, reversed, place }, MAX_PIECES, false));
+  return unwrap(layout(pieces({ proof: p, reversed, place }, MAX_PIECES, false)));
 }
 
 /** The outline of a group or range from `chainOutline`, at most 8 segments. */
 export function openSegment(segment) {
-  return layout(segment.type === "range" ? segment.parts : pieces(segment, MAX_PIECES, false));
+  return unwrap(layout(segment.type === "range" ? segment.parts : pieces(segment, MAX_PIECES, false)));
+}
+
+// An outline that is a single group or range is replaced by that one's
+// outline, so opening a row never shows just one row.
+function unwrap(segments) {
+  for (let i = 0; i < 1000 && segments.length === 1 && segments[0].type !== "step"; i++) {
+    const [only] = segments;
+    segments = layout(only.type === "range" ? only.parts : pieces(only, MAX_PIECES, false));
+    if (segments.length === 1 && segments[0].type === only.type && segments[0].proof === only.proof && segments[0].steps === only.steps) break;
+  }
+  return segments;
 }
 
 // The path to the smallest subterm containing every difference between `a` and `b`.
@@ -862,19 +874,15 @@ const QUERY_RULE = "@prove_exists_rule";
 // fewer than `AUTO_BUDGET` nodes in total.
 const AUTO_DERIVATION = 12;
 const AUTO_BUDGET = 60;
-const VARIABLE_COLORS = 6;
 
 const STYLE = `
 .epv { line-height: 1.5; }
 .epv [hidden] { display: none; }
 .epv-sexp { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.92em; white-space: pre-wrap; overflow-wrap: anywhere; }
-.epv-hl { background: rgba(250, 204, 21, 0.45); border-radius: 3px; }
-.epv-v0 { background: rgba(59, 130, 246, 0.25); border-radius: 3px; }
-.epv-v1 { background: rgba(34, 197, 94, 0.28); border-radius: 3px; }
-.epv-v2 { background: rgba(236, 72, 153, 0.25); border-radius: 3px; }
-.epv-v3 { background: rgba(168, 85, 247, 0.25); border-radius: 3px; }
-.epv-v4 { background: rgba(249, 115, 22, 0.28); border-radius: 3px; }
-.epv-v5 { background: rgba(20, 184, 166, 0.28); border-radius: 3px; }
+.epv-from { background: rgba(239, 68, 68, 0.1); box-shadow: 0 0 0 1px rgba(220, 38, 38, 0.55); border-radius: 3px; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+.epv-to { background: rgba(34, 197, 94, 0.28); border-radius: 3px; }
+.epv-chain { position: relative; }
+.epv-arrow { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
 .epv-name { cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; color: #2563eb; }
 .epv-row { display: grid; grid-template-columns: 1.5em minmax(0, 1fr); gap: 0.75em; align-items: baseline; padding: 1px 4px; }
 .epv-hint[aria-expanded] { cursor: pointer; }
@@ -885,8 +893,10 @@ const STYLE = `
 .epv-hint[aria-expanded="false"] .epv-why::before { content: "\\25B8"; }
 .epv-hint[aria-expanded="true"] .epv-why::before { content: "\\25BE"; }
 .epv-rule-text { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-.epv-hint[aria-expanded="false"] .epv-var { background: none; }
+.epv-binding-var { font-weight: 600; color: #7c3aed; }
+.epv-instantiated { display: block; margin: 2px 0; }
 .epv-steps { opacity: 0.75; }
+.epv-matched { padding-left: calc(4px + 1.2em); }
 .epv-group-body { margin-left: 0.75em; padding-left: 0.5em; border-left: 2px solid rgba(127, 127, 127, 0.3); }
 .epv-label { display: inline-block; font-size: 0.75em; padding: 0 4px; margin-right: 6px; border: 1px solid rgba(127, 127, 127, 0.5); border-radius: 3px; opacity: 0.8; }
 .epv-body { margin: 2px 0 8px 2em; padding-left: 0.75em; border-left: 2px solid rgba(127, 127, 127, 0.3); }
@@ -894,7 +904,6 @@ const STYLE = `
 .epv-line { padding: 1px 4px; }
 .epv-muted { opacity: 0.7; }
 .epv-error { color: #c00; }
-.epv-instance { margin: 2px 0; }
 .epv-subst > summary { cursor: pointer; opacity: 0.7; font-size: 0.85em; }
 .epv-subst td { padding: 0 0.75em 0 0; vertical-align: baseline; }
 .epv-fact { margin: 0.5em 0; }
@@ -975,11 +984,87 @@ function renderTerm(ctx, term, highlights = []) {
   return typeof rendered === "string" ? document.createTextNode(rendered) : rendered;
 }
 
-// Highlights the subterm a step rewrote, or else the part of a row's term that
-// changed, unless that is the whole term.
-function changed(segment) {
-  const path = segment.type === "step" && segment.path.length > 0 ? segment.path : changedPath(segment.from, segment.to);
-  return path.length > 0 ? [{ path, class: "epv-hl" }] : [];
+// Where a segment rewrites its first term into its last: the subterm a step
+// rewrote, or else the part that changed. Empty for the whole term.
+function rewritePath(segment) {
+  return segment.type === "step" && segment.path.length > 0 ? segment.path : changedPath(segment.from, segment.to);
+}
+
+// A row showing `term`, marking the subterm the step above produced (`to`) and,
+// once `markRewrites` runs, the subterm the step below rewrites.
+function termRow(ctx, term, to = []) {
+  const row = h("div", { class: "epv-row epv-term" }, h("span", { class: "epv-rel" }), h("span", {}));
+  Object.assign(row, { epvCtx: ctx, epvTerm: term, epvTo: to, epvFrom: [] });
+  drawTerm(row);
+  return row;
+}
+
+function drawTerm(row) {
+  const highlights = [];
+  if (row.epvTo.length > 0) highlights.push({ path: row.epvTo, class: "epv-to" });
+  if (row.epvFrom.length > 0) highlights.push({ path: row.epvFrom, class: "epv-from" });
+  row.lastChild.replaceChildren(renderTerm(row.epvCtx, row.epvTerm, highlights));
+}
+
+function shownIn(el, root) {
+  for (; el && el !== root; el = el.parentElement) if (el.hidden) return false;
+  return true;
+}
+
+// Marks, in each term shown in `chain`, the subterm that the step below it
+// rewrites. Run again when a group opens or closes.
+function markRewrites(chain) {
+  const own = (el) => el.closest(".epv-chain") === chain && shownIn(el, chain);
+  const from = new Map();
+  let row = null;
+  for (const el of chain.querySelectorAll(".epv-term, .epv-step, .epv-group")) {
+    if (!own(el)) continue;
+    if (el.classList.contains("epv-term")) row = el;
+    else if (row && !el.epvOpen) {
+      from.set(row, rewritePath(el.epvSegment));
+      el.epvFromRow = row;
+    }
+  }
+  for (const r of chain.querySelectorAll(".epv-term")) {
+    if (r.closest(".epv-chain") !== chain) continue;
+    const path = from.get(r) ?? [];
+    if (path.join() !== r.epvFrom.join() || path.length !== r.epvFrom.length) {
+      r.epvFrom = path;
+      drawTerm(r);
+    }
+  }
+}
+
+function svg(tag, attrs) {
+  const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [key, value] of Object.entries(attrs)) el.setAttribute(key, value);
+  return el;
+}
+
+// While `hint` is pointed at or focused, an arrow from the subterm its step
+// rewrote (`segmentEl`'s term above) to what that became (in `toRow`).
+function arrowOnHover(hint, segmentEl, toRow) {
+  const hide = () => hint.closest(".epv-chain")?.querySelector(":scope > .epv-arrow")?.remove();
+  const show = () => {
+    hide();
+    const chain = hint.closest(".epv-chain");
+    const a = segmentEl.epvFromRow?.querySelector(".epv-from");
+    const b = toRow.hidden ? null : toRow.querySelector(".epv-to");
+    if (!chain || !a || !b) return;
+    const base = chain.getBoundingClientRect();
+    const [ra, rb] = [a.getBoundingClientRect(), b.getBoundingClientRect()];
+    const [x1, y1] = [ra.left + ra.width / 2 - base.left, ra.bottom - base.top];
+    const [x2, y2] = [rb.left + rb.width / 2 - base.left, rb.top - base.top - 2];
+    const mid = (y1 + y2) / 2;
+    const arrow = svg("svg", { class: "epv-arrow", width: base.width, height: base.height });
+    const head = svg("marker", { id: "epv-head", viewBox: "0 0 10 10", refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: "auto" });
+    head.append(svg("path", { d: "M0,0 L10,5 L0,10 z", fill: "rgba(220, 38, 38, 0.8)" }));
+    const defs = svg("defs", {});
+    defs.append(head);
+    arrow.append(defs, svg("path", { d: `M${x1},${y1} C${x1},${mid} ${x2},${mid} ${x2},${y2}`, fill: "none", stroke: "rgba(220, 38, 38, 0.8)", "stroke-width": 1.5, "marker-end": "url(#epv-head)" }));
+    chain.append(arrow);
+  };
+  for (const [event, action] of [["pointerenter", show], ["pointerleave", hide], ["focus", show], ["blur", hide]]) hint.addEventListener(event, action);
 }
 
 // A label for a shared sub-proof, the same wherever it appears.
@@ -993,13 +1078,17 @@ function oneLine(s) {
   return s.replace(/\s+/g, " ").trim();
 }
 
+function ruleName(p) {
+  return oneLine(p.name).replace(/\(\s+/g, "(").replace(/\s+\)/g, ")");
+}
+
 /** A short description of why a step or fact holds. */
 function describe(p) {
   switch (p.kind) {
     case "Rule":
-      return oneLine(p.name);
+      return ruleName(p);
     case "Fiat":
-      return "given";
+      return "added at top level";
     case "Merge":
       return `merge function of ${p.function}`;
     case "ContainerNormalize":
@@ -1013,17 +1102,10 @@ function stepsText(n) {
   return `${n} step${n === 1n ? "" : "s"}`;
 }
 
-// Rule variables shown to the reader, each with its color class.
-function ruleVariables(p) {
-  return p.substitution
-    .filter((e) => !e.variable.startsWith("@"))
-    .map((e, i) => ({ ...e, class: `epv-v${i % VARIABLE_COLORS}` }));
-}
-
-// Highlights for each variable's binding inside `term` (outermost first).
-function variableHighlights(term, variables) {
+// Highlights each occurrence in `term` of the given subterms, `{ term, class }`.
+function occurrences(term, subterms) {
   const byKey = new Map();
-  for (const v of variables) if (!byKey.has(v.term.key)) byKey.set(v.term.key, v.class);
+  for (const v of subterms) if (!byKey.has(v.term.key)) byKey.set(v.term.key, v.class);
   const highlights = [];
   const stack = [{ term, path: [] }];
   while (stack.length > 0) {
@@ -1035,26 +1117,96 @@ function variableHighlights(term, variables) {
   return highlights;
 }
 
-// The rule's text with its variables colored, if the name is the rule itself.
-// A rule's text, with each variable in its color class. Rules named with
-// `:name` show their name.
-function ruleText(p, variables) {
-  const name = oneLine(p.name);
-  if (!name.startsWith("(")) return h("span", {}, name);
-  const box = h("span", { class: "epv-rule-text" });
-  const classes = new Map(variables.map((v) => [v.variable, v.class]));
-  for (const piece of name.split(/([\s()]+)/)) {
-    box.append(classes.has(piece) ? h("span", { class: `epv-var ${classes.get(piece)}` }, piece) : piece);
-  }
-  return box;
+// A rule's text on one line. Rules named with `:name` show their name.
+function ruleText(p) {
+  const name = ruleName(p);
+  return h("span", { class: name.startsWith("(") ? "epv-rule-text" : null }, name);
 }
 
-function substitutionTable(ctx, variables) {
-  const table = h("table", {});
-  for (const { variable, term, class: cls } of variables) {
-    table.append(h("tr", {}, h("td", { class: "epv-sexp" }, h("span", { class: cls }, variable)), h("td", {}, "↦"), h("td", {}, renderTerm(ctx, term))));
+// The variables a rule bound, without the ones egglog introduced.
+function ruleBindings(p) {
+  return new Map(p.substitution.filter((e) => !e.variable.startsWith("@")).map((e) => [e.variable, e.term]));
+}
+
+// The rule's text parsed as an s-expression (an atom is a string, a list an
+// array), or null if its name is not its text.
+function ruleSexp(p) {
+  if (p.sexp !== undefined) return p.sexp;
+  p.sexp = null;
+  if (!p.name.trimStart().startsWith("(")) return null;
+  const stack = [[]];
+  const token = /\s+|;[^\n]*|"(?:[^"\\]|\\.)*"|[()]|[^\s()";]+/y;
+  while (token.lastIndex < p.name.length) {
+    const t = token.exec(p.name)?.[0];
+    if (t === undefined) return null;
+    if (t === "(") stack.push([]);
+    else if (t === ")") {
+      if (stack.length < 2) return null;
+      const list = stack.pop();
+      stack.at(-1).push(list);
+    } else if (!/^\s|^;/.test(t)) stack.at(-1).push(t);
   }
-  return h("details", { class: "epv-subst" }, h("summary", {}, "substitution"), table);
+  if (stack.length === 1 && stack[0].length === 1) p.sexp = stack[0][0];
+  return p.sexp;
+}
+
+// A variable's binding on one line, as `[length, node]`. A long term egglog's
+// printer named is shown by its name until clicked.
+function bindingTerm(ctx, term) {
+  const inline = () => {
+    const rendered = ctx.renderTerm(term, { highlights: [], width: Infinity, names: ctx.names });
+    return typeof rendered === "string" ? document.createTextNode(rendered) : rendered;
+  };
+  const name = ctx.names?.get(term.key);
+  if (!name || term.key.length < NAME_MIN) return [term.key.length, inline];
+  return [
+    name.length,
+    () => {
+      const chip = h("span", { class: "epv-name", role: "button", tabindex: "0", title: clip(term.key) }, name);
+      onActivate(chip, () => chip.replaceWith(inline()));
+      return chip;
+    },
+  ];
+}
+
+// What a rule bound its variables to: its text with each variable replaced by
+// `variable: term`, laid out like egglog prints s-expressions, or else a table.
+function substitutionView(ctx, p) {
+  const bindings = ruleBindings(p);
+  if (bindings.size === 0) return null;
+  const sexp = ruleSexp(p);
+  if (!sexp) {
+    const table = h("table", {});
+    for (const [variable, term] of bindings) {
+      table.append(h("tr", {}, h("td", { class: "epv-sexp epv-binding-var" }, variable), h("td", {}, "↦"), h("td", {}, renderTerm(ctx, term))));
+    }
+    return table;
+  }
+  const terms = new Map([...bindings].map(([v, t]) => [v, bindingTerm(ctx, t)]));
+  const sizes = new Map();
+  const size = (node) => {
+    if (typeof node === "string") return terms.has(node) ? node.length + 2 + terms.get(node)[0] : node.length;
+    if (!sizes.has(node)) sizes.set(node, node.reduce((n, child) => n + size(child) + 1, 1));
+    return sizes.get(node);
+  };
+  const box = h("span", { class: "epv-sexp epv-instantiated" });
+  const emit = (node, indent) => {
+    if (typeof node === "string") {
+      const term = terms.get(node);
+      box.append(term ? h("span", { class: "epv-binding" }, h("span", { class: "epv-binding-var" }, `${node}:`), " ", term[1]()) : node);
+      return;
+    }
+    box.append("(");
+    const inline = indent + size(node) <= ctx.width;
+    const inner = indent + (typeof node[0] === "string" ? 2 : 1);
+    node.forEach((child, i) => {
+      if (i > 0) box.append(inline ? " " : "\n" + " ".repeat(inner));
+      emit(child, inline ? indent : i === 0 ? indent + 1 : inner);
+    });
+    box.append(")");
+  };
+  emit(sexp, 0);
+  return box;
 }
 
 // Builds the content of a <details> element when it is first opened.
@@ -1082,29 +1234,25 @@ function autoExpand(ctx, n, limit) {
   return true;
 }
 
-// What a rule step expands to: the instance it rewrote, colored like the
-// rule's variables, then its conditions and substitution.
-function stepDetails(ctx, item) {
+function substitutionDropdown(substitution) {
+  return h("details", { class: "epv-subst" }, h("summary", {}, "substitution"), substitution);
+}
+
+// What a step expands to: a rule's conditions and how it bound its variables,
+// or a merge's old and new values.
+function stepDetails(ctx, item, shownConditions) {
   const p = item.proof;
   const body = h("div", { class: "epv-body" });
   if (p.kind === "Rule") {
-    const variables = ruleVariables(p);
-    const [left, right] = item.direction < 0 ? [item.result, item.redex] : [item.redex, item.result];
-    const arrow = item.direction === 0 ? " = " : " → ";
-    const leftView = renderTerm(ctx, left, variableHighlights(left, variables));
-    const rightView = renderTerm(ctx, right, variableHighlights(right, variables));
-    // On one line if both sides fit, otherwise one side per line.
-    if (left.key.length + right.key.length + arrow.length <= ctx.width) {
-      body.append(h("div", { class: "epv-instance" }, leftView, arrow, rightView));
-    } else {
-      body.append(h("div", { class: "epv-instance" }, leftView), h("div", { class: "epv-instance" }, arrow.trimStart(), rightView));
-    }
-    const { conditions } = ruleShape(p);
+    const conditions = shownConditions ? [] : ruleShape(p).conditions;
     if (conditions.length > 0) {
-      body.append(h("div", { class: "epv-muted" }, "if:"));
+      body.append(h("div", { class: "epv-muted" }, "why the rule applies:"));
       for (const q of conditions) body.append(factView(ctx, q));
     }
-    if (variables.length > 0) body.append(substitutionTable(ctx, variables));
+    const substitution = substitutionView(ctx, p);
+    // Shown at once if it is all there is to show.
+    if (substitution && conditions.length === 0) body.append(h("div", { class: "epv-muted" }, "substitution:"), substitution);
+    else if (substitution) body.append(substitutionDropdown(substitution));
   } else if (p.kind === "Merge") {
     body.append(h("div", { class: "epv-muted" }, "old value:"), factView(ctx, p.old));
     body.append(h("div", { class: "epv-muted" }, "new value:"), factView(ctx, p.new));
@@ -1125,33 +1273,39 @@ function hintRow(content, title, toggle) {
   return row;
 }
 
-function termRow(ctx, term, highlights) {
-  return h("div", { class: "epv-row" }, h("span", { class: "epv-rel" }), h("span", {}, renderTerm(ctx, term, highlights)));
-}
-
 // One step: why it holds, then the term it rewrites to. Opening a rule or
 // merge step shows its details between the two.
 function stepView(ctx, item) {
   const p = item.proof;
   const reversed = item.direction < 0;
-  const why = p.kind === "Rule" ? ruleText(p, ruleVariables(p)) : describe(p);
+  const why = p.kind === "Rule" ? ruleText(p) : describe(p);
   const title = reversed ? "applied right to left" : undefined;
   const view = h("div", { class: "epv-step" });
+  // A rule that matched neither of the step's terms (e.g. one that unions two
+  // variables of what it matched) shows what it matched, with the two terms
+  // marked inside it.
+  const matched = p.kind === "Rule" && !ruleShape(p).matched ? ruleShape(p).conditions : [];
+  const mark = (t) => occurrences(t, [{ term: item.from, class: "epv-from" }, { term: item.to, class: "epv-to" }]);
+  const matchedRows = matched.map((q) => h("div", { class: "epv-matched" }, factView(ctx, q, { mark, prefix: "matched " })));
   let body = null;
-  const toggle =
-    p.kind === "Rule" || p.kind === "Merge"
-      ? () => {
+  const details =
+    p.kind === "Merge" || (p.kind === "Rule" && (ruleBindings(p).size > 0 || (matched.length === 0 && ruleShape(p).conditions.length > 0)));
+  const toggle = details
+    ? () => {
           const open = hint.getAttribute("aria-expanded") !== "true";
           hint.setAttribute("aria-expanded", String(open));
           if (!body) {
-            body = stepDetails(ctx, item);
-            hint.after(body);
+            body = stepDetails(ctx, item, matched.length > 0);
+            (matchedRows.at(-1) ?? hint).after(body);
           }
           body.hidden = !open;
         }
-      : undefined;
+    : undefined;
   const hint = hintRow([reversed ? "← " : "", why], title, toggle);
-  view.append(hint, termRow(ctx, item.to, changed(item)));
+  const to = termRow(ctx, item.to, rewritePath(item));
+  view.epvSegment = item;
+  view.append(hint, ...matchedRows, to);
+  arrowOnHover(hint, view, to);
   return view;
 }
 
@@ -1164,11 +1318,16 @@ function segmentView(ctx, segment) {
 function groupView(ctx, segment) {
   const badge = segment.type === "group" ? labelBadge(ctx, segment.proof) : null;
   const view = h("div", { class: "epv-group" });
-  const to = termRow(ctx, segment.to, changed(segment));
+  const to = termRow(ctx, segment.to, rewritePath(segment));
+  to.firstChild.textContent = "=";
   let body = null;
-  const hint = hintRow([badge, h("span", { class: "epv-steps" }, stepsText(segment.steps))], undefined, () => {
+  const dots = h("span", {}, "⋯ ");
+  const hint = hintRow([dots, badge, h("span", { class: "epv-steps" }, stepsText(segment.steps))], "show these steps", () => {
     const open = hint.getAttribute("aria-expanded") !== "true";
     hint.setAttribute("aria-expanded", String(open));
+    hint.title = open ? "hide these steps" : "show these steps";
+    hint.firstChild.textContent = open ? "" : "=";
+    dots.hidden = open;
     if (!body) {
       body = h("div", { class: "epv-group-body" });
       for (const s of openSegment(segment)) body.append(segmentView(ctx, s));
@@ -1176,8 +1335,12 @@ function groupView(ctx, segment) {
     }
     body.hidden = !open;
     to.hidden = open;
+    view.epvOpen = open;
+    markRewrites(view.closest(".epv-chain"));
   });
+  view.epvSegment = segment;
   view.append(hint, to);
+  arrowOnHover(hint, view, to);
   return view;
 }
 
@@ -1189,6 +1352,7 @@ function chainView(ctx, p) {
   }
   view.append(termRow(ctx, p.lhs));
   for (const segment of chainOutline(p)) view.append(segmentView(ctx, segment));
+  markRewrites(view);
   return view;
 }
 
@@ -1222,9 +1386,16 @@ function derivationSize(p) {
 
 // How a fact (`t = t`) holds: the rule, given fact, or merge that derived it,
 // with its premises below.
-function derivationView(ctx, p, open = autoExpand(ctx, derivationSize(p), AUTO_DERIVATION)) {
+function derivationView(ctx, p, { open = autoExpand(ctx, derivationSize(p), AUTO_DERIVATION), mark = () => [], prefix } = {}) {
   const line = (tag) =>
-    h(tag, { class: tag === "div" ? "epv-line" : null }, labelBadge(ctx, p), renderTerm(ctx, p.lhs), h("span", { class: "epv-muted" }, ` — ${describe(p)}`));
+    h(
+      tag,
+      { class: tag === "div" ? "epv-line" : null },
+      prefix && h("span", { class: "epv-muted" }, prefix),
+      labelBadge(ctx, p),
+      renderTerm(ctx, p.lhs, mark(p.lhs)),
+      h("span", { class: "epv-muted" }, ` — ${describe(p)}`),
+    );
   const premises = derivationPremises(p);
   if (premises.length === 0 && p.kind !== "Rule") return line("div");
   return lazyDetails(
@@ -1237,8 +1408,8 @@ function derivationView(ctx, p, open = autoExpand(ctx, derivationSize(p), AUTO_D
         body.append(h("div", { class: "epv-muted" }, "new value:"), factView(ctx, p.new));
       } else {
         for (const q of premises) body.append(factView(ctx, q));
-        const variables = ruleVariables(p);
-        if (variables.length > 0) body.append(substitutionTable(ctx, variables));
+        const substitution = substitutionView(ctx, p);
+        if (substitution) body.append(substitutionDropdown(substitution));
       }
       return body;
     },
@@ -1246,18 +1417,35 @@ function derivationView(ctx, p, open = autoExpand(ctx, derivationSize(p), AUTO_D
   );
 }
 
+// How an equality holds, in a few words: its one step, or its step count.
+function equalityReason(p) {
+  if (stepCount(p) !== 1n) return stepsText(stepCount(p));
+  const { steps } = flatten(p);
+  return steps.length === 1 ? describe(steps[0].proof) : stepsText(1n);
+}
+
 // A premise or query fact: a derivation if it proves `t = t`, else a chain.
-function factView(ctx, p, open) {
+// `mark` gives highlights for its terms; `prefix` is text shown before it.
+function factView(ctx, p, { open, mark = () => [], prefix } = {}) {
   if (p.kind === "Eval") return h("div", { class: "epv-muted" }, "side condition, checked by evaluation");
   if (isPrimitiveFact(p)) return h("div", { class: "epv-muted" }, renderTerm(ctx, p.lhs), " (primitive)");
   if (isReflexive(p)) {
-    if (isLeaf(p)) return derivationView(ctx, p, open);
+    if (isLeaf(p)) return derivationView(ctx, p, { open, mark, prefix });
     // A chain from `t` back to `t`, e.g. through a container normalization.
     if (stepCount(p) > 0n) return h("div", { class: "epv-fact" }, chainView(ctx, p));
     const leaf = existenceLeaf(p);
-    return leaf ? derivationView(ctx, leaf, open) : h("div", { class: "epv-line" }, renderTerm(ctx, p.lhs));
+    return leaf ? derivationView(ctx, leaf, { open, mark, prefix }) : h("div", { class: "epv-line" }, prefix, renderTerm(ctx, p.lhs, mark(p.lhs)));
   }
-  const summary = h("summary", {}, labelBadge(ctx, p), renderTerm(ctx, p.lhs), " = ", renderTerm(ctx, p.rhs));
+  const summary = h(
+    "summary",
+    {},
+    prefix && h("span", { class: "epv-muted" }, prefix),
+    labelBadge(ctx, p),
+    renderTerm(ctx, p.lhs, mark(p.lhs)),
+    " = ",
+    renderTerm(ctx, p.rhs, mark(p.rhs)),
+    h("span", { class: "epv-muted" }, ` — ${equalityReason(p)}`),
+  );
   return lazyDetails({ class: "epv-premise" }, summary, () => h("div", { class: "epv-body" }, chainView(ctx, p)), open);
 }
 
@@ -1268,11 +1456,11 @@ function proofView(ctx, root) {
     const view = h("div", {}, h("div", { class: "epv-muted" }, "The query holds:"));
     for (const fact of derivationPremises(root)) {
       if (fact.kind === "Eval") continue;
-      view.append(h("div", { class: "epv-fact" }, factView(ctx, fact, true)));
+      view.append(h("div", { class: "epv-fact" }, factView(ctx, fact, { open: true })));
     }
     return view;
   }
-  return isReflexive(root) ? factView(ctx, root, true) : chainView(ctx, root);
+  return isReflexive(root) ? factView(ctx, root, { open: true }) : chainView(ctx, root);
 }
 
 // Columns available for terms in `el`'s rows, from its width.

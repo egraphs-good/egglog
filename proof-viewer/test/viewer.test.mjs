@@ -69,7 +69,9 @@ function openAll(segments) {
   }
   return segments.flatMap((s) => {
     if (s.type === "step") return [s];
-    const steps = openAll(openSegment(s));
+    const opened = openSegment(s);
+    assert.ok(opened.length > 1 || opened[0].type === "step", "opening a row shows just one row");
+    const steps = openAll(opened);
     assert.ok(BigInt(steps.length) <= s.steps);
     assert.equal(steps[0].from.key, s.from.key);
     assert.equal(steps.at(-1).to.key, s.to.key);
@@ -315,13 +317,11 @@ test("chains are generated lazily, however large the shared proof unfolds", () =
   const { steps, truncated } = flatten(proof, { limit: 1000 });
   assert.ok(truncated);
   assert.equal(steps.length, 1000);
-  // Its outline opens a level at a time.
-  let outline = chainOutline(proof);
-  for (let depth = 0; outline[0].type !== "step"; depth++) {
-    assert.ok(depth < 200);
-    assert.ok(outline.length <= 8);
-    outline = openSegment(outline[0]);
-  }
+  // Without its detours it is the one fact it repeats, shown at once rather
+  // than as 60 rows that each open into just the next.
+  const outline = chainOutline(proof);
+  assert.equal(outline.length, 1);
+  assert.equal(outline[0].type, "step");
   assert.equal(termToString(outline[0].to), "(B)");
 });
 

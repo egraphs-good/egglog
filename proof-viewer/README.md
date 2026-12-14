@@ -3,26 +3,30 @@
 An interactive view of the proofs printed by egglog's `prove` command.
 
 - **Equalities** read like term rewriting: a chain of terms, each obtained from
-  the one before by one step (a rule, given fact, merge, or container
-  normalization) applied to the highlighted subterm. As in a calculational
-  proof, the rule sits on its own line between the two terms, so it is shown
-  in full. Symmetry, transitivity,
-  and congruence are flattened. When egglog applied a rule to a term equal to
-  the one in the chain, the steps to that term come first. Detours back to an
-  earlier term are left out.
+  the one before by one step (a rule, a fact added at top level, a merge, or a
+  container normalization). As in a calculational proof, the rule sits on its
+  own line between the two terms, so it is shown in full. The subterm a step
+  rewrites is outlined in red in the term above its rule, and what it became
+  is green in the term below; pointing at the rule draws an arrow between
+  them. A rule that matched neither term (one that unions two variables of
+  what it matched, say) shows the fact it matched, with the two terms marked
+  inside it. Symmetry, transitivity, and congruence are flattened. When
+  egglog applied a rule to a term equal to the one in the chain, the steps to
+  that term come first. Detours back to an earlier term are left out.
 - **Outlines.** A chain shows at most 8 rows at a time. A row can stand for
   several steps (a rule application with the steps to its match, a stretch of
   a long chain, or a sub-proof used in several places, labelled `P1`, `P2`,
-  ... the same wherever it appears) and opens in place into its own outline,
-  so big proofs are explored a level at a time. Shared sub-proofs are never
-  unfolded ahead of time, so the view stays fast for any proof size.
+  ... the same wherever it appears), read as `term1 = ⋯ = term2`, and opens in
+  place into its own outline, so big proofs are explored a level at a time.
+  Shared sub-proofs are never unfolded ahead of time, so the view stays fast
+  for any proof size.
 - **Terms** are laid out like egglog prints them: on one line if they fit,
   otherwise one argument per line. In a term too big for one line, long
   subterms that egglog's printer named with `let` (because they are repeated)
   are shown by that name; click a name to see the subterm.
-- **Steps** expand to the instance they rewrote, with each variable colored the
-  same in the rule and in the instance, then any other conditions and the full
-  substitution.
+- **Steps** expand to why the rule applies (its other conditions, each with
+  its proof) and its substitution: the rule with each variable replaced by
+  `variable: term`.
 - **Facts** (a relation holding, or a term existing) are a derivation tree.
 
 ## Quick look: `prove-html`
@@ -56,8 +60,8 @@ prints; serve that text as the module (or load it from a `Blob` URL).
   `{ kind: "app", op, args }` or `{ kind: "lit", type, text }` (`type` is `int`,
   `float`, `bool`, `string`, `unit`, or `other`). `highlights` lists
   `{ path, class }`: `path` is the child indices of a subterm, and `class` is
-  `epv-hl` for the subterm a step rewrote or `epv-v0` ... `epv-v5` for a rule
-  variable's binding. `names` maps a term's `key` to the name egglog's printer
+  `epv-from` for the subterm the next step rewrites or `epv-to` for the subterm
+  the step above produced. `names` maps a term's `key` to the name egglog's printer
   gave it. Return a DOM node, or a string for plain text. The default lays the
   term out as an s-expression (see Terms above).
 
