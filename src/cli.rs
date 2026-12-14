@@ -82,7 +82,7 @@ struct Args {
     /// Writes each proof as a web page that renders it with egglog's proof
     /// viewer, to `DIR/<file stem>-<n>.html` for the file's `n`th proof.
     /// Implies `--proofs`.
-    #[clap(long, value_name = "DIR", requires = "inputs")]
+    #[clap(short = 'P', long, value_name = "DIR", requires = "inputs")]
     visualize_proofs: Option<PathBuf>,
 }
 

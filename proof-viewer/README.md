@@ -44,7 +44,8 @@ egglog --visualize-proofs proofs/ program.egg
 Runs the program with proofs on and writes each `prove` command's proof to
 `proofs/program-1.html`, `proofs/program-2.html`, …: standalone pages that render
 it with the default term renderer. Each page carries the program's source, for
-the viewer to show its rules and functions.
+the viewer to show its rules and functions. `-P` is short for
+`--visualize-proofs`.
 
 ## Embedding
 

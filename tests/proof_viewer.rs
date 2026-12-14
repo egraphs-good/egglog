@@ -61,7 +61,7 @@ fn visualize_proofs_writes_proof_pages() {
     std::fs::write(&proofs, PROVES).unwrap();
     let pages = dir.join("pages");
     let output = Command::new(env!("CARGO_BIN_EXE_egglog"))
-        .arg("--visualize-proofs")
+        .arg("-P")
         .arg(&pages)
         .args([&rules, &proofs])
         .output()
