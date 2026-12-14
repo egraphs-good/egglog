@@ -15,6 +15,7 @@ import {
   chainOutline,
   flatten,
   isReflexive,
+  layoutRuleText,
   layoutTermText,
   openSegment,
   parseProof,
@@ -348,6 +349,31 @@ test("terms are laid out like egglog prints them", () => {
     layoutTermText(term, { width: 24 }),
     ["(Add", "  (Mul", "    (Num 2)", '    (Var "x"))', "  (Mul (Num 2) (Num 3)))"].join("\n"),
   );
+});
+
+test("rules are laid out like Lisp, a rewrite's left side above its right side", () => {
+  assert.equal(
+    layoutRuleText("(rewrite (Mul a (Add b c)) (Add (Mul a b) (Mul a c)))", 38),
+    ["(rewrite (Mul a (Add b c))", "         (Add (Mul a b) (Mul a c)))"].join("\n"),
+  );
+  // `:when` conditions get their own lines, listed like a rule's query.
+  assert.equal(
+    layoutRuleText("(rewrite (Add a b) (Sub a (Neg b)) :when ((= (lo a) 0) (> (hi b) 3) (!= a b)))", 38),
+    ["(rewrite (Add a b)", "         (Sub a (Neg b))", "  :when ((= (lo a) 0)", "         (> (hi b) 3)", "         (!= a b)))"].join("\n"),
+  );
+  assert.equal(layoutRuleText("a rule with a :name", 10), "a rule with a :name");
+  // No line runs past the width, closing parentheses included.
+  for (const proofs of fixtures().values()) {
+    for (const text of proofs) {
+      for (const p of allProofs(parseProof(text))) {
+        if (p.kind !== "Rule" || !p.name.startsWith("(")) continue;
+        for (const width of [30, 40, 60]) {
+          const lines = layoutRuleText(p.name, width).split("\n");
+          assert.ok(lines.every((line) => line.length <= width), `${p.name} at ${width}:\n${lines.join("\n")}`);
+        }
+      }
+    }
+  }
 });
 
 test("long subterms egglog's printer named are shown by name when a term does not fit", () => {

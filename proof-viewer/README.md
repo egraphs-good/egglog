@@ -4,15 +4,18 @@ An interactive view of the proofs printed by egglog's `prove` command.
 
 - **Equalities** read like term rewriting: a chain of terms, each obtained from
   the one before by one step (a rule, a fact added at top level, a merge, or a
-  container normalization). As in a calculational proof, the rule sits on its
-  own line between the two terms, so it is shown in full. The subterm a step
-  rewrites is outlined in red in the term above its rule, and what it became
-  is green in the term below; pointing at the rule draws an arrow between
-  them. A rule that matched neither term (one that unions two variables of
-  what it matched, say) shows the fact it matched, with the two terms marked
-  inside it. Symmetry, transitivity, and congruence are flattened. When
-  egglog applied a rule to a term equal to the one in the chain, the steps to
-  that term come first. Detours back to an earlier term are left out.
+  container normalization), with `by` and the rule in full in a column beside
+  it (below it in narrow panes). Rules are laid out like Lisp, a rewrite's
+  left side above its right side and `:when` conditions listed like a rule's
+  query; a step by the same rule as the one before says so. The subterm a step
+  rewrote is outlined in the term above and filled in its own term, in one
+  color per step (alternating between neighbouring steps), with an arrow
+  between them when nothing lies in between. A rule that matched neither term
+  (one that unions two variables of what it matched, say) shows the fact it
+  matched, with the two terms marked inside it. Symmetry, transitivity, and
+  congruence are flattened. When egglog applied a rule to a term equal to the
+  one in the chain, the steps to that term come first. Detours back to an
+  earlier term are left out.
 - **Outlines.** A chain shows at most 8 rows at a time. A row can stand for
   several steps (a rule application with the steps to its match, a stretch of
   a long chain, or a sub-proof used in several places, labelled `P1`, `P2`,
@@ -20,14 +23,16 @@ An interactive view of the proofs printed by egglog's `prove` command.
   place into its own outline, so big proofs are explored a level at a time.
   Shared sub-proofs are never unfolded ahead of time, so the view stays fast
   for any proof size.
-- **Terms** are laid out like egglog prints them: on one line if they fit,
-  otherwise one argument per line. In a term too big for one line, long
+- **Terms** are laid out like egglog prints them, to fit the pane (and again
+  when it is resized): on one line if they fit, otherwise one argument per
+  line. In a term too big for one line, long
   subterms that egglog's printer named with `let` (because they are repeated)
   are shown by that name; click a name to see the subterm.
-- **Steps** expand to the other facts the rule's query matched, each with how
+- **Steps** open (▸) to the other facts the rule's query matched, each with how
   it holds, and the substitution: the rule with each variable replaced by
-  `variable: term`.
+  `variable: term`, each variable in its own color.
 - **Facts** (a relation holding, or a term existing) are a derivation tree.
+  Long lists of facts show ten at first.
 
 ## Quick look: `prove-html`
 
@@ -55,13 +60,16 @@ prints; serve that text as the module (or load it from a `Blob` URL).
 
 - `proofText` is the text printed by one `prove` command.
 - `width` is optional: the columns terms are laid out in. By default, what fits
-  in the element.
+  in the element, laid out again when it is resized.
 - `renderTerm(term, { highlights, width, names })` is optional. `term` is
   `{ kind: "app", op, args }` or `{ kind: "lit", type, text }` (`type` is `int`,
   `float`, `bool`, `string`, `unit`, or `other`). `highlights` lists
-  `{ path, class }`: `path` is the child indices of a subterm, and `class` is
-  `epv-from` for the subterm the next step rewrites or `epv-to` for the subterm
-  the step above produced. `names` maps a term's `key` to the name egglog's printer
+  `{ path, kind, pair, class }`: `path` is the child indices of a subterm;
+  `kind` is `"from"` for the subterm the next step rewrites or `"to"` for the
+  subterm the step on this row produced; `pair` (0 or 1) is the same for the
+  two ends of one step and differs between neighbouring steps; and `class`
+  holds the viewer's classes for these (`epv-from`/`epv-to` and
+  `epv-rw0`/`epv-rw1`). `names` maps a term's `key` to the name egglog's printer
   gave it. Return a DOM node, or a string for plain text. The default lays the
   term out as an s-expression (see Terms above).
 

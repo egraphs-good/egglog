@@ -6,7 +6,8 @@
 //
 // `proofText` is the output of one `prove` command. An equality is shown as a
 // chain of terms, each obtained from the one before by one step (a rule, given
-// fact, merge, or container normalization) applied to the highlighted subterm.
+// fact, merge, or container normalization, shown beside it) applied to the
+// highlighted subterm.
 // When egglog applied a rule to a term equal to the one in the chain, the steps
 // to that term come first. The chain is an outline of at most 8 rows: a row can
 // stand for several steps (such as a rule application with the steps to its
@@ -17,9 +18,10 @@
 // `renderTerm(term, { highlights, width, names })` is optional. It receives a
 // parsed term, `{ kind: "app", op, args }` or `{ kind: "lit", type, text }`,
 // and returns a DOM node or a plain-text string. `highlights` lists
-// `{ path, class }`: `path` is the child indices of a subterm, `class` is
-// `epv-from` for the subterm the next step rewrites, or `epv-to` for the subterm
-// the step above produced. The default renders s-expressions laid out like egglog
+// `{ path, kind, pair, class }`: `path` is the child indices of a subterm,
+// `kind` is "from" for the subterm the next step rewrites or "to" for the one
+// the step on this row produced, `pair` (0 or 1) matches a step's two ends, and
+// `class` holds the viewer's classes for them. The default renders s-expressions laid out like egglog
 // prints them, in `width` columns, showing long repeated subterms by the
 // names egglog's printer gave them (`names` maps a term's `key` to its name).
 
@@ -28,32 +30,17 @@
 
 function tokenize(text) {
   const tokens = [];
-  let i = 0;
-  while (i < text.length) {
-    const c = text[i];
-    if (c === "(" || c === ")") {
-      tokens.push({ type: c });
-      i++;
-    } else if (/\s/.test(c)) {
-      i++;
-    } else if (c === ";") {
-      while (i < text.length && text[i] !== "\n") i++;
-    } else if (c === '"') {
-      let value = "";
-      i++;
-      while (i < text.length && text[i] !== '"') {
-        if (text[i] === "\\" && i + 1 < text.length) i++;
-        value += text[i++];
-      }
-      if (i >= text.length) throw new Error("unterminated string literal");
-      i++;
-      tokens.push({ type: "str", value });
-    } else {
-      let j = i;
-      while (j < text.length && !/[\s()";]/.test(text[j])) j++;
-      tokens.push({ type: "atom", value: text.slice(i, j) });
-      i = j;
-    }
+  const token = /\s+|;[^\n]*|"((?:[^"\\]|\\[\s\S])*)"|[()]|[^\s()";]+/y;
+  while (token.lastIndex < text.length) {
+    const at = token.lastIndex;
+    const m = token.exec(text);
+    if (!m) throw new Error("unterminated string literal");
+    const t = m[0];
+    const c = t[0];
+    if (c === "(" || c === ")") tokens.push({ type: c });
+    else if (c === '"') tokens.push({ type: "str", value: m[1].replace(/\\([\s\S])/g, "$1") });
+    else if (c !== ";" && !/^\s/.test(t)) tokens.push({ type: "atom", value: t });
+    if (token.lastIndex === at) throw new Error("could not read the proof text");
   }
   return tokens;
 }
@@ -153,6 +140,7 @@ class ProofBuilder {
   // Runs `build` on each form after the forms `deps` returns for it, memoized.
   bottomUp(root, memo, deps, build) {
     root = this.deref(root);
+    if (memo.has(root)) return memo.get(root);
     const stack = [root];
     const visiting = new Set();
     while (stack.length > 0) {
@@ -161,9 +149,11 @@ class ProofBuilder {
         stack.pop();
         continue;
       }
-      const missing = deps(s)
-        .map((d) => this.deref(d))
-        .filter((d) => !memo.has(d));
+      const missing = [];
+      for (const d of deps(s)) {
+        const form = this.deref(d);
+        if (!memo.has(form)) missing.push(form);
+      }
       if (missing.length > 0) {
         if (visiting.has(s)) throw new Error("cyclic let bindings");
         visiting.add(s);
@@ -869,48 +859,59 @@ export function layoutTermText(term, options) {
 // ---------------------------------------------------------------------------
 // Rendering
 
-const QUERY_RULE = "@prove_exists_rule";
+// The rule `prove` wraps a query in, numbered when a program proves several.
+const QUERY_RULE = /^@prove_exists_rule(_\d+)?$/;
 // Derivations this small start expanded, while the view has auto-expanded
 // fewer than `AUTO_BUDGET` nodes in total.
 const AUTO_DERIVATION = 12;
 const AUTO_BUDGET = 60;
 
 const STYLE = `
-.epv { line-height: 1.5; }
+.epv { line-height: 1.5; container-type: inline-size; }
 .epv [hidden] { display: none; }
 .epv-sexp { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.92em; white-space: pre-wrap; overflow-wrap: anywhere; }
-.epv-from { background: rgba(239, 68, 68, 0.1); box-shadow: 0 0 0 1px rgba(220, 38, 38, 0.55); border-radius: 3px; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
-.epv-to { background: rgba(34, 197, 94, 0.28); border-radius: 3px; }
+.epv-from, .epv-to { border-radius: 3px; }
+.epv-from.epv-rw0 { background: rgba(245, 158, 11, 0.12); box-shadow: 0 0 0 1.5px rgba(217, 119, 6, 0.8); }
+.epv-to.epv-rw0 { background: rgba(245, 158, 11, 0.38); }
+.epv-from.epv-rw1 { background: rgba(14, 165, 233, 0.1); box-shadow: 0 0 0 1.5px rgba(2, 132, 199, 0.8); }
+.epv-to.epv-rw1 { background: rgba(14, 165, 233, 0.3); }
+.epv-v0 { background: rgba(236, 72, 153, 0.22); }
+.epv-v1 { background: rgba(34, 197, 94, 0.25); }
+.epv-v2 { background: rgba(99, 102, 241, 0.25); }
+.epv-v3 { background: rgba(234, 179, 8, 0.32); }
+.epv-v4 { background: rgba(20, 184, 166, 0.25); }
+.epv-v5 { background: rgba(100, 116, 139, 0.28); }
+.epv-binding { border-radius: 3px; padding: 0 2px; }
+.epv-binding-var { font-weight: 600; }
 .epv-chain { position: relative; }
-.epv-arrow { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+.epv-arrows { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
 .epv-name { cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; color: #2563eb; }
-.epv-row { display: grid; grid-template-columns: 1.5em minmax(0, 1fr); gap: 0.75em; align-items: baseline; padding: 1px 4px; }
-.epv-hint[aria-expanded] { cursor: pointer; }
-.epv-hint[aria-expanded]:hover, .epv-node > summary:hover, .epv-premise > summary:hover { background: rgba(127, 127, 127, 0.1); }
+.epv-row { display: grid; grid-template-columns: 1em 1em minmax(0, 1fr) min(37cqw, 44ch); column-gap: 0.5em; align-items: baseline; padding: 2px 4px; }
+@container (max-width: 560px) {
+  .epv-row { grid-template-columns: 1em 1em minmax(0, 1fr); }
+  .epv-why, .epv-wide { grid-column: 3; }
+}
+.epv-wide { grid-column: 3 / 5; }
+.epv-toggle { cursor: pointer; }
+.epv-toggle:hover { background: rgba(127, 127, 127, 0.1); }
+.epv-gutter { font-size: 0.85em; opacity: 0.6; text-align: center; }
+.epv-toggle > .epv-gutter::before { content: "\\25B8"; }
+.epv-toggle[aria-expanded="true"] > .epv-gutter::before { content: "\\25BE"; }
 .epv-rel { opacity: 0.6; text-align: center; }
 .epv-why { font-size: 0.85em; overflow-wrap: anywhere; }
-.epv-why::before { content: ""; display: inline-block; width: 1.4em; opacity: 0.75; }
-.epv-hint[aria-expanded="false"] .epv-why::before { content: "\\25B8"; }
-.epv-hint[aria-expanded="true"] .epv-why::before { content: "\\25BE"; }
-.epv-rule-text { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-.epv-binding-var { font-weight: 600; color: #7c3aed; }
-.epv-instantiated { display: block; margin: 2px 0; }
+.epv-by { opacity: 0.6; }
+.epv-rule-text { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; display: inline-block; vertical-align: top; white-space: pre-wrap; overflow-wrap: anywhere; }
 .epv-steps { opacity: 0.75; }
-.epv-matched { padding-left: 2.25em; }
-.epv-group-body { margin-left: 0.75em; padding-left: 0.5em; border-left: 2px solid rgba(127, 127, 127, 0.3); }
+.epv-matched { margin-left: 1.5em; }
+.epv-group-body, .epv-body { margin: 2px 0 6px 1.5em; padding-left: 0.5em; border-left: 2px solid rgba(127, 127, 127, 0.3); }
+.epv-group-body, .epv-body, .epv-matched, .epv-subst-body { container-type: inline-size; }
+:is(.epv-body, .epv-group-body) :is(.epv-body, .epv-group-body) :is(.epv-body, .epv-group-body) :is(.epv-body, .epv-group-body) :is(.epv-body, .epv-group-body) :is(.epv-body, .epv-group-body) { margin-left: 0.3em; }
+.epv-body > .epv-muted, .epv-subst > .epv-muted { padding: 2px 4px; }
+.epv-instantiated { display: block; padding: 2px 4px; }
+.epv-subst-body { margin-left: 1.5em; }
 .epv-label { display: inline-block; font-size: 0.75em; padding: 0 4px; margin-right: 6px; border: 1px solid rgba(127, 127, 127, 0.5); border-radius: 3px; opacity: 0.8; }
-.epv-body { margin: 2px 0 8px 2em; padding-left: 0.75em; border-left: 2px solid rgba(127, 127, 127, 0.3); }
-.epv-node > summary, .epv-premise > summary { cursor: pointer; padding: 1px 4px; }
-:is(.epv-node, .epv-premise, .epv-subst) > summary { list-style: none; }
-:is(.epv-node, .epv-premise, .epv-subst) > summary::-webkit-details-marker { display: none; }
-:is(.epv-node, .epv-premise, .epv-subst) > summary::before, .epv-line::before { content: ""; display: inline-block; width: 1.4em; font-size: 0.85em; opacity: 0.75; }
-:is(.epv-node, .epv-premise, .epv-subst) > summary::before { content: "\\25B8"; }
-:is(.epv-node, .epv-premise, .epv-subst)[open] > summary::before { content: "\\25BE"; }
-.epv-line { padding: 1px 4px; }
 .epv-muted { opacity: 0.7; }
 .epv-error { color: #c00; }
-.epv-subst > summary { cursor: pointer; opacity: 0.7; font-size: 0.85em; }
-.epv-subst td { padding: 0 0.75em 0 0; vertical-align: baseline; }
 .epv-fact { margin: 0.5em 0; }
 `;
 
@@ -956,14 +957,29 @@ function clip(s, n = 300) {
 function fillTerm(root, term, options) {
   root.replaceChildren();
   const open = [root];
+  const classes = [];
+  const push = (cls) => {
+    const span = h("span", { class: cls });
+    open.at(-1).append(span);
+    open.push(span);
+  };
   layoutTerm(term, options, {
-    text: (s) => open[open.length - 1].append(s),
-    open: (cls) => {
-      const span = h("span", { class: cls });
-      open[open.length - 1].append(span);
-      open.push(span);
+    text: (s) => {
+      if (!s.startsWith("\n") || open.length === 1) return open.at(-1).append(s);
+      // A line break inside highlighted subterms: the highlights stop before it
+      // and start again after the indentation.
+      root.append(s);
+      open.length = 1;
+      for (const cls of classes) push(cls);
     },
-    close: () => open.pop(),
+    open: (cls) => {
+      push(cls);
+      classes.push(cls);
+    },
+    close: () => {
+      open.pop();
+      classes.pop();
+    },
     name: (name, subterm) => {
       const chip = h("span", { class: "epv-name", role: "button", tabindex: "0", title: `${name} = ${clip(subterm.key)}` }, name);
       onActivate(chip, () => fillTerm(root, term, { ...options, expanded: new Set([...(options.expanded ?? []), subterm.key]) }));
@@ -984,8 +1000,8 @@ export function renderTermDefault(term, options = {}) {
   return span;
 }
 
-function renderTerm(ctx, term, highlights = []) {
-  const rendered = ctx.renderTerm(term, { highlights, width: ctx.width, names: ctx.names });
+function renderTerm(ctx, term, highlights = [], width = ctx.width) {
+  const rendered = ctx.renderTerm(term, { highlights, width, names: ctx.names });
   return typeof rendered === "string" ? document.createTextNode(rendered) : rendered;
 }
 
@@ -995,20 +1011,79 @@ function rewritePath(segment) {
   return segment.type === "step" && segment.path.length > 0 ? segment.path : changedPath(segment.from, segment.to);
 }
 
-// A row showing `term`, marking the subterm the step above produced (`to`) and,
-// once `markRewrites` runs, the subterm the step below rewrites.
-function termRow(ctx, term, to = []) {
-  const row = h("div", { class: "epv-row epv-term" }, h("span", { class: "epv-rel" }), h("span", {}));
-  Object.assign(row, { epvCtx: ctx, epvTerm: term, epvTo: to, epvFrom: [] });
-  drawTerm(row);
-  return row;
+// Content laid out to fit its box: `draw(columns)` fills `el` for a box
+// `columns` characters wide (of the term font, or the rule font in the side
+// column). Drawn at once for the context's width, then again by `fit` once
+// `el` is shown, if its box holds a different number of columns.
+function fitted(ctx, el, draw, { rule = false, box = () => el } = {}) {
+  // With a fixed width, drawn once for it.
+  if (!ctx.fixedWidth) el.classList.add("epv-fit");
+  Object.assign(el, { epvDraw: draw, epvBox: box, epvChar: rule ? ctx.ruleChar : ctx.char });
+  el.epvColumns = rule ? ctx.ruleWidth : ctx.width;
+  draw(el.epvColumns);
+  return el;
 }
 
-function drawTerm(row) {
-  const highlights = [];
-  if (row.epvTo.length > 0) highlights.push({ path: row.epvTo, class: "epv-to" });
-  if (row.epvFrom.length > 0) highlights.push({ path: row.epvFrom, class: "epv-from" });
-  row.lastChild.replaceChildren(renderTerm(row.epvCtx, row.epvTerm, highlights));
+// Redraws the shown content in `root` whose box changed width.
+function fit(root) {
+  if (!root.isConnected) return;
+  const els = [...root.querySelectorAll(".epv-fit")].filter((el) => el.getClientRects().length > 0);
+  const widths = els.map((el) => el.epvBox().getBoundingClientRect().width);
+  els.forEach((el, i) => {
+    if (!(el.epvChar > 0)) return;
+    const columns = Math.max(16, Math.floor(widths[i] / el.epvChar) - 1);
+    if (columns === el.epvColumns) return;
+    el.epvColumns = columns;
+    el.epvDraw(columns);
+  });
+}
+
+function muted(text) {
+  return h("span", { class: "epv-muted" }, text);
+}
+
+// A row: a gutter for its open/close marker, a relation, its content, and why
+// it holds in a side column. Without `why`, the content takes that column too.
+function row(rel, content, why, cls = "") {
+  return h(
+    "div",
+    { class: `epv-row ${cls}`.trim() },
+    h("span", { class: "epv-gutter" }),
+    h("span", { class: "epv-rel" }, rel),
+    h("span", { class: why ? "epv-cell" : "epv-cell epv-wide" }, ...content),
+    why ? h("span", { class: "epv-why" }, ...why) : null,
+  );
+}
+
+// A row showing `term`, with the subterm the step on this row produced and the
+// subterm the next step rewrites marked once `markRewrites` runs.
+function termRow(ctx, term, rel = "", why = null) {
+  const r = row(rel, [], why, "epv-term");
+  Object.assign(r, { epvCtx: ctx, epvTerm: term, epvCell: r.children[2], epvTo: null, epvFrom: null });
+  fitted(ctx, r.epvCell, (columns) => r.epvCell.replaceChildren(renderTerm(ctx, term, [r.epvTo, r.epvFrom].filter(Boolean), columns)));
+  return r;
+}
+
+function drawTerm(r) {
+  r.epvCell.epvDraw(r.epvCell.epvColumns);
+}
+
+// Makes `head` open and close a body, built by `build` and appended to
+// `container` when first opened; its gutter shows ▸ or ▾.
+function toggler(head, container, build, { open = false, title, onToggle } = {}) {
+  head.classList.add("epv-toggle");
+  for (const [key, value] of Object.entries({ role: "button", tabindex: "0", "aria-expanded": "false" })) head.setAttribute(key, value);
+  if (title) head.title = title;
+  let body = null;
+  const set = (value) => {
+    head.setAttribute("aria-expanded", String(value));
+    if (value && !body) container.append((body = build()));
+    if (body) body.hidden = !value;
+    onToggle?.(value);
+    if (value) fit(body);
+  };
+  onActivate(head, () => set(head.getAttribute("aria-expanded") !== "true"));
+  if (open) set(true);
 }
 
 function shownIn(el, root) {
@@ -1016,28 +1091,41 @@ function shownIn(el, root) {
   return true;
 }
 
-// Marks, in each term shown in `chain`, the subterm that the step below it
-// rewrites. Run again when a group opens or closes.
+const sameHighlight = (a, b) => a?.class === b?.class && String(a?.path) === String(b?.path) && a?.path.length === b?.path.length;
+
+// Marks each rewrite shown in `chain`: the subterm it rewrote is outlined in
+// the term above it and what it became is filled in its own row, in one of two
+// alternating colors, with an arrow between them. Run again when a group opens
+// or closes.
 function markRewrites(chain) {
   const own = (el) => el.closest(".epv-chain") === chain && shownIn(el, chain);
+  const to = new Map();
   const from = new Map();
-  let row = null;
+  let above = null;
+  let n = 0;
   for (const el of chain.querySelectorAll(".epv-term, .epv-step, .epv-group")) {
     if (!own(el)) continue;
-    if (el.classList.contains("epv-term")) row = el;
-    else if (row && !el.epvOpen) {
-      from.set(row, rewritePath(el.epvSegment));
-      el.epvFromRow = row;
+    if (el.classList.contains("epv-term")) {
+      above = el;
+      continue;
     }
+    if (el.epvOpen) continue;
+    el.epvFromRow = above;
+    const path = rewritePath(el.epvSegment);
+    if (path.length === 0 || !above) continue;
+    const pair = n++ % 2;
+    from.set(above, { path, class: `epv-from epv-rw${pair}`, kind: "from", pair });
+    to.set(el.epvToRow, { path, class: `epv-to epv-rw${pair}`, kind: "to", pair });
   }
   for (const r of chain.querySelectorAll(".epv-term")) {
     if (r.closest(".epv-chain") !== chain) continue;
-    const path = from.get(r) ?? [];
-    if (path.join() !== r.epvFrom.join() || path.length !== r.epvFrom.length) {
-      r.epvFrom = path;
+    const [t, f] = [to.get(r) ?? null, from.get(r) ?? null];
+    if (!sameHighlight(t, r.epvTo) || !sameHighlight(f, r.epvFrom)) {
+      Object.assign(r, { epvTo: t, epvFrom: f });
       drawTerm(r);
     }
   }
+  drawArrows(chain);
 }
 
 function svg(tag, attrs) {
@@ -1046,35 +1134,35 @@ function svg(tag, attrs) {
   return el;
 }
 
-// While `hint` is pointed at or focused and its step is closed, an arrow from
-// the subterm the step rewrote (`segmentEl`'s term above) to what that became
-// (in `toRow`). Opening or closing the step redraws it.
-function arrowOnHover(hint, segmentEl, toRow) {
-  const hide = () => hint.closest(".epv-chain")?.querySelector(":scope > .epv-arrow")?.remove();
-  const show = () => {
-    hide();
-    const chain = hint.closest(".epv-chain");
-    if (hint.getAttribute("aria-expanded") === "true") return;
-    const a = segmentEl.epvFromRow?.querySelector(".epv-from");
-    const b = toRow.hidden ? null : toRow.querySelector(".epv-to");
-    if (!chain || !a || !b) return;
-    const base = chain.getBoundingClientRect();
-    const [ra, rb] = [a.getBoundingClientRect(), b.getBoundingClientRect()];
-    const [x1, y1] = [ra.left + ra.width / 2 - base.left, ra.bottom - base.top];
-    const [x2, y2] = [rb.left + rb.width / 2 - base.left, rb.top - base.top - 2];
+const ARROW_COLORS = { "epv-rw0": "rgba(217, 119, 6, 0.85)", "epv-rw1": "rgba(2, 132, 199, 0.85)" };
+
+// Draws, for each step shown in `chain`, an arrow from the subterm it rewrote to
+// what that became. Redrawn whenever the chain changes size.
+function drawArrows(chain) {
+  chain.querySelector(":scope > .epv-arrows")?.remove();
+  if (!chain.isConnected) return;
+  const base = chain.getBoundingClientRect();
+  if (base.width === 0) return;
+  const layer = svg("svg", { class: "epv-arrows", width: base.width, height: base.height });
+  for (const step of chain.querySelectorAll(".epv-step")) {
+    if (step.closest(".epv-chain") !== chain || !shownIn(step, chain)) continue;
+    const fromRow = step.epvFromRow;
+    const start = fromRow && [...fromRow.epvCell.querySelectorAll(".epv-from")].at(-1);
+    const end = step.epvToRow.epvCell.querySelector(".epv-to");
+    const a = start && [...start.getClientRects()].at(-1);
+    const b = end && end.getClientRects()[0];
+    // Only where nothing lies between the two subterms.
+    if (!a || !b || b.top - a.bottom > a.height * 1.1) continue;
+    const [x1, y1] = [a.left - base.left + Math.min(8, a.width / 2), a.bottom - base.top + 1];
+    const [x2, y2] = [b.left - base.left + Math.min(8, b.width / 2), b.top - base.top - 1];
+    const color = ARROW_COLORS[[...start.classList].find((c) => c in ARROW_COLORS)] ?? ARROW_COLORS["epv-rw0"];
     const mid = (y1 + y2) / 2;
-    const arrow = svg("svg", { class: "epv-arrow", width: base.width, height: base.height });
-    const head = svg("marker", { id: "epv-head", viewBox: "0 0 10 10", refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: "auto" });
-    head.append(svg("path", { d: "M0,0 L10,5 L0,10 z", fill: "rgba(220, 38, 38, 0.8)" }));
-    const defs = svg("defs", {});
-    defs.append(head);
-    arrow.append(defs, svg("path", { d: `M${x1},${y1} C${x1},${mid} ${x2},${mid} ${x2},${y2}`, fill: "none", stroke: "rgba(220, 38, 38, 0.8)", "stroke-width": 1.5, "marker-end": "url(#epv-head)" }));
-    chain.append(arrow);
-  };
-  for (const [event, action] of [["pointerenter", show], ["pointerleave", hide], ["focus", show], ["blur", hide]]) hint.addEventListener(event, action);
-  const redraw = () => (hint.matches(":hover, :focus") ? show() : hide());
-  hint.addEventListener("click", redraw);
-  hint.addEventListener("keydown", (e) => (e.key === "Enter" || e.key === " ") && redraw());
+    layer.append(
+      svg("path", { d: `M${x1},${y1} C${x1},${mid} ${x2},${mid} ${x2},${y2 - 3}`, fill: "none", stroke: color, "stroke-width": 1.25 }),
+      svg("path", { d: `M${x2 - 3},${y2 - 4} L${x2 + 3},${y2 - 4} L${x2},${y2} z`, fill: color }),
+    );
+  }
+  if (layer.childElementCount > 0) chain.append(layer);
 }
 
 // A label for a shared sub-proof, the same wherever it appears.
@@ -1092,45 +1180,132 @@ function ruleName(p) {
   return oneLine(p.name).replace(/\(\s+/g, "(").replace(/\s+\)/g, ")");
 }
 
-/** A short description of why a step or fact holds. */
+/** Why a step or fact holds, in words. */
 function describe(p) {
   switch (p.kind) {
     case "Rule":
-      return ruleName(p);
+      return `by ${ruleName(p)}`;
     case "Fiat":
       return "added at top level";
     case "Merge":
-      return `merge function of ${p.function}`;
+      return `by the merge function of ${p.function}`;
     case "ContainerNormalize":
-      return "container normalization";
+      return "by container normalization";
     default:
       return p.kind;
   }
+}
+
+// `describe`, with a rule's text set as code.
+function justification(ctx, p) {
+  return p.kind === "Rule" ? [h("span", { class: "epv-by" }, "by "), ruleText(ctx, p)] : [describe(p)];
 }
 
 function stepsText(n) {
   return `${n} step${n === 1n ? "" : "s"}`;
 }
 
-// Highlights each occurrence in `term` of the given subterms, `{ term, class }`.
+// Highlights each occurrence in `term` of the given subterms, `{ term, ...highlight }`.
 function occurrences(term, subterms) {
   const byKey = new Map();
-  for (const v of subterms) if (!byKey.has(v.term.key)) byKey.set(v.term.key, v.class);
+  for (const { term: t, ...highlight } of subterms) if (!byKey.has(t.key)) byKey.set(t.key, highlight);
   const highlights = [];
   const stack = [{ term, path: [] }];
   while (stack.length > 0) {
     const { term, path } = stack.pop();
-    const cls = byKey.get(term.key);
-    if (cls) highlights.push({ path, class: cls });
+    const highlight = byKey.get(term.key);
+    if (highlight) highlights.push({ path, ...highlight });
     else if (term.kind === "app") term.args.forEach((arg, i) => stack.push({ term: arg, path: [...path, i] }));
   }
   return highlights;
 }
 
-// A rule's text on one line. Rules named with `:name` show their name.
-function ruleText(p) {
-  const name = ruleName(p);
-  return h("span", { class: name.startsWith("(") ? "epv-rule-text" : null }, name);
+// Lays out an s-expression (an atom is a string, a list an array) into `box`
+// in `width` columns, Lisp style: a list on one line if it fits, else its head
+// and first element on the first line and the rest lined up under that
+// element (so a rewrite's left side sits above its right side), or under the
+// head plus two if the head is long. A keyword and its value (`:when (...)`)
+// start their own line, indented two, so a rewrite's conditions read like a
+// rule's query. `atom(s)` gives an atom's length and a function making its node.
+function layoutSexp(box, sexp, width, atom = (s) => [s.length, () => s]) {
+  const sizes = new Map();
+  const size = (node) => {
+    if (typeof node === "string") return atom(node)[0];
+    if (!sizes.has(node)) sizes.set(node, node.reduce((n, child) => n + size(child) + 1, 1));
+    return sizes.get(node);
+  };
+  // `trail` closing parentheses follow `node` on its last line.
+  const emit = (node, indent, trail) => {
+    if (typeof node === "string") return box.append(atom(node)[1]());
+    box.append("(");
+    const last = node.length - 1;
+    if (indent + size(node) + trail <= width) {
+      node.forEach((child, i) => {
+        if (i > 0) box.append(" ");
+        emit(child, indent, 0);
+      });
+    } else if (typeof node[0] !== "string") {
+      node.forEach((child, i) => {
+        if (i > 0) box.append("\n" + " ".repeat(indent + 1));
+        emit(child, indent + 1, i === last ? trail + 1 : 0);
+      });
+    } else {
+      const aligned = indent + node[0].length + 2;
+      const under = last > 0 && node[0].length <= 12 && aligned <= width - 12 ? aligned : indent + 2;
+      box.append(node[0]);
+      // The elements after the head, a keyword joined to the value after it.
+      const units = [];
+      for (let i = 1; i <= last; i++) {
+        const keyword = typeof node[i] === "string" && node[i].startsWith(":") && i < last;
+        units.push(keyword ? [node[i], node[++i]] : [node[i]]);
+      }
+      let column = indent + 1 + node[0].length;
+      units.forEach((unit, i) => {
+        const end = i === units.length - 1 ? trail + 1 : 0;
+        const length = unit.reduce((n, child) => n + size(child) + 1, -1);
+        // Short elements share a line when the head is too long to align under.
+        const fits = under !== aligned && column + 1 + length + end <= width && units.every((u) => u.every((c) => typeof c === "string"));
+        if (unit.length === 2) {
+          box.append("\n" + " ".repeat(indent + 2));
+          column = indent + 2;
+        } else if (under === aligned ? i === 0 : fits) {
+          box.append(" ");
+          column += 1;
+        } else {
+          box.append("\n" + " ".repeat(under));
+          column = under;
+        }
+        unit.forEach((child, j) => {
+          if (j > 0) box.append(" ");
+          emit(child, column + (j > 0 ? size(unit[0]) + 1 : 0), j === unit.length - 1 ? end : 0);
+        });
+        column += length;
+      });
+    }
+    box.append(")");
+  };
+  emit(sexp, 0, 0);
+  return box;
+}
+
+/** A rule's text laid out in `width` columns, as the viewer shows it. */
+export function layoutRuleText(text, width) {
+  const sexp = ruleSexp({ name: text });
+  if (!sexp) return oneLine(text);
+  let out = "";
+  layoutSexp({ append: (...parts) => (out += parts.join("")) }, sexp, width);
+  return out;
+}
+
+// A rule's text, laid out to fit the side column. Rules named with `:name`
+// show their name.
+function ruleText(ctx, p) {
+  const sexp = ruleSexp(p);
+  if (!sexp) return h("span", {}, ruleName(p));
+  const el = h("span", { class: "epv-rule-text" });
+  // Leaves room for "by " and an arrow before the rule.
+  const draw = (columns) => layoutSexp(el, sexp, Math.max(12, columns - 4));
+  return fitted(ctx, el, (columns) => (el.replaceChildren(), draw(columns)), { rule: true, box: () => el.parentElement ?? el });
 }
 
 // The variables a rule bound, without the ones egglog introduced.
@@ -1179,90 +1354,88 @@ function bindingTerm(ctx, term) {
   ];
 }
 
+const VARIABLE_COLORS = 6;
+
 // What a rule bound its variables to: its text with each variable replaced by
-// `variable: term`, laid out like egglog prints s-expressions, or else a table.
+// `variable: term`, each variable in its own color, laid out like egglog prints
+// s-expressions. A rule named with `:name` lists its bindings that way.
 function substitutionView(ctx, p) {
   const bindings = ruleBindings(p);
   if (bindings.size === 0) return null;
-  const sexp = ruleSexp(p);
-  if (!sexp) {
-    const table = h("table", {});
-    for (const [variable, term] of bindings) {
-      table.append(h("tr", {}, h("td", { class: "epv-sexp epv-binding-var" }, variable), h("td", {}, "↦"), h("td", {}, renderTerm(ctx, term))));
-    }
-    return table;
-  }
-  const terms = new Map([...bindings].map(([v, t]) => [v, bindingTerm(ctx, t)]));
-  const sizes = new Map();
-  const size = (node) => {
-    if (typeof node === "string") return terms.has(node) ? node.length + 2 + terms.get(node)[0] : node.length;
-    if (!sizes.has(node)) sizes.set(node, node.reduce((n, child) => n + size(child) + 1, 1));
-    return sizes.get(node);
+  const terms = new Map([...bindings].map(([v, t], i) => [v, [...bindingTerm(ctx, t), `epv-v${i % VARIABLE_COLORS}`]]));
+  const binding = (variable) => {
+    const [, node, color] = terms.get(variable);
+    return h("span", { class: `epv-binding ${color}` }, h("span", { class: "epv-binding-var" }, `${variable}:`), " ", node());
   };
   const box = h("span", { class: "epv-sexp epv-instantiated" });
-  const emit = (node, indent) => {
-    if (typeof node === "string") {
-      const term = terms.get(node);
-      box.append(term ? h("span", { class: "epv-binding" }, h("span", { class: "epv-binding-var" }, `${node}:`), " ", term[1]()) : node);
-      return;
-    }
-    box.append("(");
-    const inline = indent + size(node) <= ctx.width;
-    const inner = indent + (typeof node[0] === "string" ? 2 : 1);
-    node.forEach((child, i) => {
-      if (i > 0) box.append(inline ? " " : "\n" + " ".repeat(inner));
-      emit(child, inline ? indent : i === 0 ? indent + 1 : inner);
-    });
-    box.append(")");
-  };
-  emit(sexp, 0);
-  return box;
+  const sexp = ruleSexp(p);
+  if (!sexp) {
+    [...bindings.keys()].forEach((v, i) => box.append(i > 0 ? "  " : "", binding(v)));
+    return box;
+  }
+  const atom = (s) => (terms.has(s) ? [s.length + 2 + terms.get(s)[0], () => binding(s)] : [s.length, () => s]);
+  return fitted(ctx, box, (columns) => (box.replaceChildren(), layoutSexp(box, sexp, columns, atom)));
 }
 
-// Builds the content of a <details> element when it is first opened.
-function lazyDetails(attrs, summary, build, open = false) {
-  const details = h("details", attrs, summary);
-  let built = false;
-  const fill = () => {
-    if (details.open && !built) {
-      built = true;
-      details.append(build());
-    }
+// The substitution under a heading; behind its own toggle unless it is all
+// there is to show.
+function substitutionSection(ctx, p, alone) {
+  const view = substitutionView(ctx, p);
+  if (!view) return null;
+  if (alone) return h("div", { class: "epv-subst" }, h("div", { class: "epv-muted" }, "substitution:"), view);
+  const head = row("", [muted("substitution")], null);
+  const section = h("div", { class: "epv-subst" }, head);
+  toggler(head, section, () => h("div", { class: "epv-subst-body" }, view));
+  return section;
+}
+
+// Appends a view of each of `items` to `parent`: the first ten, then a row
+// that shows fifty more at a time.
+function appendSome(parent, items, view, first = 10, batch = 50) {
+  const show = (start, n) => {
+    for (const item of items.slice(start, start + n)) parent.append(view(item));
+    const rest = items.length - start - n;
+    if (rest <= 0) return;
+    const more = row("", [muted(`${rest} more`)], null, "epv-more");
+    toggler(more, parent, () => h("div", {}), {
+      title: `show ${Math.min(rest, batch)} more`,
+      onToggle: () => {
+        more.remove();
+        show(start + n, batch);
+        fit(parent);
+      },
+    });
+    parent.append(more);
   };
-  details.addEventListener("toggle", fill);
-  if (open) {
-    details.open = true;
-    fill();
-  }
-  return details;
+  show(0, first);
 }
 
 // Takes `n` from the view's budget of automatically expanded nodes, if it fits.
 function autoExpand(ctx, n, limit) {
-  if (n > BigInt(limit) || n > BigInt(ctx.budget)) return false;
-  ctx.budget -= Number(n);
+  if (n > BigInt(limit) || n > BigInt(ctx.auto.budget)) return false;
+  ctx.auto.budget -= Number(n);
   return true;
 }
 
-function substitutionDropdown(substitution) {
-  return h("details", { class: "epv-subst" }, h("summary", {}, "substitution"), substitution);
+// The context for content indented one level.
+function nested(ctx) {
+  return { ...ctx, width: Math.max(20, ctx.width - ctx.indent) };
 }
 
-// What a step expands to: a rule's conditions and how it bound its variables,
-// or a merge's old and new values.
+// What a step opens to: the other facts its rule matched and how it bound its
+// variables, or a merge's old and new values.
 function stepDetails(ctx, item, shownConditions) {
+  ctx = nested(ctx);
   const p = item.proof;
   const body = h("div", { class: "epv-body" });
   if (p.kind === "Rule") {
     const conditions = shownConditions ? [] : ruleShape(p).conditions;
     if (conditions.length > 0) {
       body.append(h("div", { class: "epv-muted" }, "also matched:"));
-      for (const q of conditions) body.append(factView(ctx, q));
+      appendSome(body, conditions, (q) => factView(ctx, q));
     }
-    const substitution = substitutionView(ctx, p);
-    // Shown at once if it is all there is to show.
-    if (substitution && conditions.length === 0) body.append(h("div", { class: "epv-muted" }, "substitution:"), substitution);
-    else if (substitution) body.append(substitutionDropdown(substitution));
+    const substitution = substitutionSection(ctx, p, conditions.length === 0);
+    if (substitution) body.append(substitution);
   } else if (p.kind === "Merge") {
     body.append(h("div", { class: "epv-muted" }, "old value:"), factView(ctx, p.old));
     body.append(h("div", { class: "epv-muted" }, "new value:"), factView(ctx, p.new));
@@ -1270,87 +1443,65 @@ function stepDetails(ctx, item, shownConditions) {
   return body;
 }
 
-// The line between two terms saying why they are equal, like a hint in a
-// calculational proof. If `toggle` is given, the line opens and closes it.
-function hintRow(content, title, toggle) {
-  const row = h("div", { class: "epv-row epv-hint", title }, h("span", { class: "epv-rel" }, "="), h("span", { class: "epv-why" }, ...content));
-  if (toggle) {
-    row.setAttribute("role", "button");
-    row.setAttribute("tabindex", "0");
-    row.setAttribute("aria-expanded", "false");
-    onActivate(row, toggle);
-  }
-  return row;
-}
-
-// One step: why it holds, then the term it rewrites to. Opening a rule or
-// merge step shows its details between the two.
-function stepView(ctx, item) {
+// One step: the term it rewrites to, and by what. A rule that matched neither
+// of the step's terms (e.g. one that unions two variables of what it matched)
+// shows the facts it matched below, with the step's terms marked inside them.
+function stepView(ctx, item, sameRule = false) {
   const p = item.proof;
   const reversed = item.direction < 0;
-  const why = p.kind === "Rule" ? ruleText(p) : describe(p);
-  const title = reversed ? "applied right to left" : undefined;
-  const view = h("div", { class: "epv-step" });
-  // A rule that matched neither of the step's terms (e.g. one that unions two
-  // variables of what it matched) shows what it matched, with the two terms
-  // marked inside it.
-  const matched = p.kind === "Rule" && !ruleShape(p).matched ? ruleShape(p).conditions : [];
-  const mark = (t) => occurrences(t, [{ term: item.from, class: "epv-from" }, { term: item.to, class: "epv-to" }]);
-  const matchedRows = matched.map((q) => h("div", { class: "epv-matched" }, factView(ctx, q, { mark, prefix: "matched " })));
-  let body = null;
-  const details =
-    p.kind === "Merge" || (p.kind === "Rule" && (ruleBindings(p).size > 0 || (matched.length === 0 && ruleShape(p).conditions.length > 0)));
-  const toggle = details
-    ? () => {
-          const open = hint.getAttribute("aria-expanded") !== "true";
-          hint.setAttribute("aria-expanded", String(open));
-          if (!body) {
-            body = stepDetails(ctx, item, matched.length > 0);
-            (matchedRows.at(-1) ?? hint).after(body);
-          }
-          body.hidden = !open;
-        }
-    : undefined;
-  const hint = hintRow([reversed ? "← " : "", why], title, toggle);
-  const to = termRow(ctx, item.to, rewritePath(item));
-  view.epvSegment = item;
-  view.append(hint, ...matchedRows, to);
-  arrowOnHover(hint, view, to);
+  const why = sameRule ? [h("span", { class: "epv-by", title: ruleName(p) }, "by the same rule")] : justification(ctx, p);
+  const r = termRow(ctx, item.to, "=", [reversed ? "← " : null, ...why]);
+  if (reversed) r.title = "the rule was applied right to left";
+  const view = h("div", { class: "epv-step" }, r);
+  Object.assign(view, { epvSegment: item, epvToRow: r });
+  const shape = p.kind === "Rule" ? ruleShape(p) : null;
+  const matched = shape && !shape.matched ? shape.conditions : [];
+  const mark = (t) =>
+    occurrences(t, [
+      { term: item.from, class: "epv-from epv-rw0", kind: "from", pair: 0 },
+      { term: item.to, class: "epv-to epv-rw0", kind: "to", pair: 0 },
+    ]);
+  for (const q of matched) view.append(h("div", { class: "epv-matched" }, factView(nested(ctx), q, { mark, prefix: "matched " })));
+  const details = p.kind === "Merge" || (shape && (ruleBindings(p).size > 0 || (matched.length === 0 && shape.conditions.length > 0)));
+  if (details) toggler(r, view, () => stepDetails(ctx, item, matched.length > 0), { title: "show how the rule applied" });
   return view;
 }
 
-function segmentView(ctx, segment) {
-  return segment.type === "step" ? stepView(ctx, segment) : groupView(ctx, segment);
+// Views of consecutive segments. A step by the same rule as the step before it
+// says so instead of repeating the rule.
+function segmentViews(ctx, segments) {
+  return segments.map((segment, i) => {
+    if (segment.type !== "step") return groupView(ctx, segment);
+    const before = segments[i - 1];
+    const same = before?.type === "step" && before.proof.kind === "Rule" && segment.proof.kind === "Rule" && before.proof.name === segment.proof.name;
+    return stepView(ctx, segment, same);
+  });
 }
 
-// Several steps: one line with their count, then the term they end at. Opened,
-// the steps replace the term.
+// Several steps, read `term1 = ⋯ = term2`: a row with their count, then the
+// term they end at. Opened, the steps replace both.
 function groupView(ctx, segment) {
   const badge = segment.type === "group" ? labelBadge(ctx, segment.proof) : null;
-  const view = h("div", { class: "epv-group" });
-  const to = termRow(ctx, segment.to, rewritePath(segment));
-  to.firstChild.textContent = "=";
-  let body = null;
-  const dots = h("span", {}, "⋯ ");
-  const hint = hintRow([dots, badge, h("span", { class: "epv-steps" }, stepsText(segment.steps))], "show these steps", () => {
-    const open = hint.getAttribute("aria-expanded") !== "true";
-    hint.setAttribute("aria-expanded", String(open));
-    hint.title = open ? "hide these steps" : "show these steps";
-    hint.firstChild.textContent = open ? "" : "=";
-    dots.hidden = open;
-    if (!body) {
-      body = h("div", { class: "epv-group-body" });
-      for (const s of openSegment(segment)) body.append(segmentView(ctx, s));
-      view.append(body);
-    }
-    body.hidden = !open;
-    to.hidden = open;
-    view.epvOpen = open;
-    markRewrites(view.closest(".epv-chain"));
+  const dots = row("=", [muted("⋯")], [badge, h("span", { class: "epv-steps" }, stepsText(segment.steps))], "epv-dots");
+  const to = termRow(ctx, segment.to, "=");
+  const view = h("div", { class: "epv-group" }, dots, to);
+  Object.assign(view, { epvSegment: segment, epvToRow: to });
+  const build = () => {
+    const body = h("div", { class: "epv-group-body" });
+    body.append(...segmentViews(nested(ctx), openSegment(segment)));
+    return body;
+  };
+  toggler(dots, view, build, {
+    title: "show these steps",
+    onToggle: (open) => {
+      dots.title = open ? "hide these steps" : "show these steps";
+      dots.children[1].textContent = open ? "" : "=";
+      dots.children[2].replaceChildren(...(open ? [] : [muted("⋯")]));
+      to.hidden = open;
+      view.epvOpen = open;
+      markRewrites(view.closest(".epv-chain"));
+    },
   });
-  view.epvSegment = segment;
-  view.append(hint, to);
-  arrowOnHover(hint, view, to);
   return view;
 }
 
@@ -1361,8 +1512,9 @@ function chainView(ctx, p) {
     view.append(h("div", { class: "epv-error" }, "Warning: the steps of this proof do not connect."));
   }
   view.append(termRow(ctx, p.lhs));
-  for (const segment of chainOutline(p)) view.append(segmentView(ctx, segment));
+  view.append(...segmentViews(ctx, chainOutline(p)));
   markRewrites(view);
+  if (typeof ResizeObserver === "function") new ResizeObserver(() => drawArrows(view)).observe(view);
   return view;
 }
 
@@ -1394,96 +1546,113 @@ function derivationSize(p) {
   );
 }
 
+// A row showing a term, or an equation on one line if it fits and otherwise
+// with `= rhs` on the next line, after a prefix and a label.
+function factRow(ctx, { prefix, badge, lhs, rhs, mark = () => [] }, why) {
+  const r = row("", [], why);
+  const cell = r.children[2];
+  const reserve = Math.ceil((prefix?.length ?? 0) * 0.65) + (badge ? 4 : 0);
+  fitted(ctx, cell, (columns) => {
+    const lead = [prefix ? muted(prefix) : null, badge].filter(Boolean);
+    const left = renderTerm(ctx, lhs, mark(lhs), Math.max(16, columns - reserve));
+    if (!rhs) return cell.replaceChildren(...lead, left);
+    const inline = reserve + lhs.key.length + 3 + rhs.key.length <= columns;
+    const right = renderTerm(ctx, rhs, mark(rhs), inline ? columns : Math.max(16, columns - 2));
+    cell.replaceChildren(...lead, left, ...(inline ? [" = "] : [h("br"), "= "]), right);
+  });
+  return r;
+}
+
 // How a fact (`t = t`) holds: the rule, given fact, or merge that derived it,
 // with its premises below.
 function derivationView(ctx, p, { open = autoExpand(ctx, derivationSize(p), AUTO_DERIVATION), mark = () => [], prefix } = {}) {
-  const line = (tag) =>
-    h(
-      tag,
-      { class: tag === "div" ? "epv-line" : null },
-      prefix && h("span", { class: "epv-muted" }, prefix),
-      labelBadge(ctx, p),
-      renderTerm(ctx, p.lhs, mark(p.lhs)),
-      h("span", { class: "epv-muted" }, ` — ${describe(p)}`),
-    );
+  const head = factRow(ctx, { prefix, badge: labelBadge(ctx, p), lhs: p.lhs, mark }, justification(ctx, p));
+  const view = h("div", { class: "epv-node" }, head);
   const premises = derivationPremises(p);
-  if (premises.length === 0 && p.kind !== "Rule") return line("div");
-  return lazyDetails(
-    { class: "epv-node" },
-    line("summary"),
-    () => {
-      const body = h("div", { class: "epv-body" });
-      if (p.kind === "Merge") {
-        body.append(h("div", { class: "epv-muted" }, "old value:"), factView(ctx, p.old));
-        body.append(h("div", { class: "epv-muted" }, "new value:"), factView(ctx, p.new));
-      } else {
-        for (const q of premises) body.append(factView(ctx, q));
-        const substitution = substitutionView(ctx, p);
-        if (substitution) body.append(substitutionDropdown(substitution));
-      }
+  if (premises.length === 0 && p.kind !== "Merge" && !(p.kind === "Rule" && ruleBindings(p).size > 0)) return view;
+  const build = () => {
+    ctx = nested(ctx);
+    const body = h("div", { class: "epv-body" });
+    if (p.kind === "Merge") {
+      body.append(h("div", { class: "epv-muted" }, "old value:"), factView(ctx, p.old));
+      body.append(h("div", { class: "epv-muted" }, "new value:"), factView(ctx, p.new));
       return body;
-    },
-    open,
-  );
+    }
+    appendSome(body, premises, (q) => factView(ctx, q));
+    const substitution = substitutionSection(ctx, p, premises.length === 0);
+    if (substitution) body.append(substitution);
+    return body;
+  };
+  toggler(head, view, build, { open });
+  return view;
 }
 
 // How an equality holds, in a few words: its one step, or its step count.
-function equalityReason(p) {
-  if (stepCount(p) !== 1n) return stepsText(stepCount(p));
-  const { steps } = flatten(p);
-  return steps.length === 1 ? describe(steps[0].proof) : stepsText(1n);
+function equalityReason(ctx, p) {
+  if (stepCount(p) === 1n) {
+    const { steps } = flatten(p);
+    if (steps.length === 1) return justification(ctx, steps[0].proof);
+  }
+  return [stepsText(stepCount(p))];
 }
 
 // A premise or query fact: a derivation if it proves `t = t`, else a chain.
 // `mark` gives highlights for its terms; `prefix` is text shown before it.
 function factView(ctx, p, { open, mark = () => [], prefix } = {}) {
-  if (p.kind === "Eval") return h("div", { class: "epv-muted" }, "side condition, checked by evaluation");
-  if (isPrimitiveFact(p)) return h("div", { class: "epv-muted" }, renderTerm(ctx, p.lhs), " (primitive)");
+  if (p.kind === "Eval") return row("", [muted("side condition")], ["checked by evaluation"]);
+  if (isPrimitiveFact(p)) return factRow(ctx, { lhs: p.lhs }, ["primitive"]);
   if (isReflexive(p)) {
     if (isLeaf(p)) return derivationView(ctx, p, { open, mark, prefix });
     // A chain from `t` back to `t`, e.g. through a container normalization.
     if (stepCount(p) > 0n) return h("div", { class: "epv-fact" }, chainView(ctx, p));
     const leaf = existenceLeaf(p);
-    return leaf ? derivationView(ctx, leaf, { open, mark, prefix }) : h("div", { class: "epv-line" }, prefix, renderTerm(ctx, p.lhs, mark(p.lhs)));
+    return leaf ? derivationView(ctx, leaf, { open, mark, prefix }) : factRow(ctx, { prefix, lhs: p.lhs, mark }, null);
   }
-  const content = [
-    prefix && h("span", { class: "epv-muted" }, prefix),
-    labelBadge(ctx, p),
-    renderTerm(ctx, p.lhs, mark(p.lhs)),
-    " = ",
-    renderTerm(ctx, p.rhs, mark(p.rhs)),
-    h("span", { class: "epv-muted" }, ` — ${equalityReason(p)}`),
-  ];
+  const head = factRow(ctx, { prefix, badge: labelBadge(ctx, p), lhs: p.lhs, rhs: p.rhs, mark }, equalityReason(ctx, p));
+  const view = h("div", { class: "epv-premise" }, head);
   // One step with nothing more to show, such as a fact added at top level.
   const only = stepCount(p) === 1n ? flatten(p).steps[0]?.proof : null;
-  if (only && only.kind !== "Rule" && only.kind !== "Merge") return h("div", { class: "epv-line" }, ...content);
-  const summary = h("summary", {}, ...content);
-  return lazyDetails({ class: "epv-premise" }, summary, () => h("div", { class: "epv-body" }, chainView(ctx, p)), open);
+  if (only && only.kind !== "Rule" && only.kind !== "Merge") return view;
+  toggler(head, view, () => h("div", { class: "epv-body" }, chainView(nested(ctx), p)), { open });
+  return view;
 }
 
 function proofView(ctx, root) {
   // `prove` wraps queries that are not a single equality in a rule whose
   // premises are the query's facts.
-  if (root.kind === "Rule" && root.name === QUERY_RULE) {
+  if (root.kind === "Rule" && QUERY_RULE.test(root.name)) {
     const view = h("div", {}, h("div", { class: "epv-muted" }, "The query holds:"));
-    for (const fact of derivationPremises(root)) {
-      if (fact.kind === "Eval") continue;
-      view.append(h("div", { class: "epv-fact" }, factView(ctx, fact, { open: true })));
-    }
+    const facts = derivationPremises(root).filter((fact) => fact.kind !== "Eval");
+    appendSome(view, facts, (fact) => h("div", { class: "epv-fact" }, factView(ctx, fact, { open: true })));
     return view;
   }
   return isReflexive(root) ? factView(ctx, root, { open: true }) : chainView(ctx, root);
 }
 
-// Columns available for terms in `el`'s rows, from its width.
-function measureWidth(el) {
-  const probe = h("span", { class: "epv-sexp", style: "position: absolute; visibility: hidden; white-space: pre" }, "0".repeat(40));
-  el.append(probe);
-  const column = probe.getBoundingClientRect().width / 40;
-  probe.remove();
-  const columns = column > 0 ? Math.floor(el.clientWidth / column) : 0;
-  // Leave room for the "=" column.
-  return columns > 0 ? Math.max(30, Math.min(100, columns - 6)) : 80;
+// How many columns of monospace text fit in a row's term cell and side column
+// in `el`, how many one level of indentation takes, and how wide a character of
+// each font is. Measured from a row.
+function measure(el) {
+  const probe = (cls) => h("span", { class: cls, style: "position: absolute; visibility: hidden; white-space: pre" }, "0".repeat(40));
+  const [termProbe, ruleProbe] = [probe("epv-sexp"), probe("epv-rule-text")];
+  const r = row("=", [termProbe], [ruleProbe]);
+  const body = h("div", { class: "epv-body" }, h("div", {}, "0"));
+  const box = h("div", { class: "epv" }, r, body);
+  el.append(box);
+  const char = termProbe.getBoundingClientRect().width / 40;
+  const ruleChar = ruleProbe.getBoundingClientRect().width / 40;
+  const cell = r.children[2].getBoundingClientRect().width;
+  const why = r.children[3].getBoundingClientRect().width;
+  const indent = body.firstChild.getBoundingClientRect().left - box.getBoundingClientRect().left;
+  box.remove();
+  if (!(char > 0)) return { width: 80, ruleWidth: 40, indent: 3, char: 0, ruleChar: 0 };
+  return {
+    width: Math.max(16, Math.floor(cell / char) - 1),
+    ruleWidth: Math.max(16, Math.floor(why / ruleChar) - 1),
+    indent: Math.ceil(indent / char),
+    char,
+    ruleChar,
+  };
 }
 
 /**
@@ -1503,7 +1672,20 @@ export function mount(target, proofText, { renderTerm = renderTermDefault, width
     el.replaceChildren(h("div", { class: "epv epv-error" }, `Could not read the proof: ${e.message}`), h("pre", {}, proofText));
     return null;
   }
-  const ctx = { renderTerm, budget: AUTO_BUDGET, labels: new Map(), width: width ?? measureWidth(el), names: root.termNames };
-  el.replaceChildren(h("div", { class: "epv" }, proofView(ctx, root)));
+  const columns = measure(el);
+  const ctx = { renderTerm, auto: { budget: AUTO_BUDGET }, labels: new Map(), names: root.termNames, ...columns };
+  if (width !== undefined) Object.assign(ctx, { width, fixedWidth: true });
+  const view = h("div", { class: "epv" }, proofView(ctx, root));
+  el.replaceChildren(view);
+  fit(view);
+  // Lays the proof out again when the viewer changes width.
+  if (typeof ResizeObserver === "function") {
+    let last = view.clientWidth;
+    new ResizeObserver(() => {
+      if (view.clientWidth === last) return;
+      last = view.clientWidth;
+      requestAnimationFrame(() => fit(view));
+    }).observe(view);
+  }
   return root;
 }
