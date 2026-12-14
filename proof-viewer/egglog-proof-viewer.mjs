@@ -880,7 +880,7 @@ const STYLE = `
 .epv-step > summary::-webkit-details-marker { display: none; }
 .epv-step > summary:hover, .epv-collapsed:hover, .epv-toggle:hover, .epv-node > summary:hover { background: rgba(127, 127, 127, 0.1); }
 .epv-rel { opacity: 0.6; text-align: center; }
-.epv-why { opacity: 0.75; font-size: 0.85em; max-width: 45ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.epv-why { opacity: 0.75; font-size: 0.85em; max-width: 30ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .epv-step > summary .epv-why::before, .epv-collapsed .epv-why::before { content: "\\25B8  "; }
 .epv-step[open] > summary .epv-why::before { content: "\\25BE  "; }
 .epv-toggle { font-size: 0.85em; opacity: 0.75; }
@@ -1089,15 +1089,15 @@ function stepDetails(ctx, item) {
     const variables = ruleVariables(p);
     body.append(ruleText(p, variables));
     const [left, right] = item.direction < 0 ? [item.result, item.redex] : [item.redex, item.result];
-    body.append(
-      h(
-        "div",
-        { class: "epv-instance" },
-        renderTerm(ctx, left, variableHighlights(left, variables)),
-        item.direction === 0 ? " = " : " → ",
-        renderTerm(ctx, right, variableHighlights(right, variables)),
-      ),
-    );
+    const arrow = item.direction === 0 ? " = " : " → ";
+    const leftView = renderTerm(ctx, left, variableHighlights(left, variables));
+    const rightView = renderTerm(ctx, right, variableHighlights(right, variables));
+    // On one line if both sides fit, otherwise one side per line.
+    if (left.key.length + right.key.length + arrow.length <= ctx.width) {
+      body.append(h("div", { class: "epv-instance" }, leftView, arrow, rightView));
+    } else {
+      body.append(h("div", { class: "epv-instance" }, leftView), h("div", { class: "epv-instance" }, arrow.trimStart(), rightView));
+    }
     const { conditions } = ruleShape(p);
     if (conditions.length > 0) {
       body.append(h("div", { class: "epv-muted" }, "if:"));
@@ -1256,7 +1256,8 @@ function measureWidth(el) {
   const column = probe.getBoundingClientRect().width / 40;
   probe.remove();
   const columns = column > 0 ? Math.floor(el.clientWidth / column) : 0;
-  return columns > 0 ? Math.max(40, Math.min(100, columns - 50)) : 80;
+  // Leave room for the "=" and justification columns.
+  return columns > 0 ? Math.max(30, Math.min(100, columns - 38)) : 80;
 }
 
 /**
