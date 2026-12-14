@@ -1640,6 +1640,38 @@ where
     Head: Clone + Display,
     Leaf: Clone + PartialEq + Eq + Display + Hash,
 {
+    /// Whether this command needs proofs enabled, such as `prove`.
+    pub fn requires_proofs(&self) -> bool {
+        match self {
+            GenericCommand::Prove(..) | GenericCommand::ProveExists(..) => true,
+            GenericCommand::Fail(_, command) => command.requires_proofs(),
+            GenericCommand::Sort { .. }
+            | GenericCommand::Datatype { .. }
+            | GenericCommand::Datatypes { .. }
+            | GenericCommand::Constructor { .. }
+            | GenericCommand::Relation { .. }
+            | GenericCommand::Function { .. }
+            | GenericCommand::AddRuleset(..)
+            | GenericCommand::UnstableCombinedRuleset(..)
+            | GenericCommand::Rule { .. }
+            | GenericCommand::Rewrite(..)
+            | GenericCommand::BiRewrite(..)
+            | GenericCommand::Action(..)
+            | GenericCommand::Extract(..)
+            | GenericCommand::RunSchedule(..)
+            | GenericCommand::PrintOverallStatistics(..)
+            | GenericCommand::Check(..)
+            | GenericCommand::PrintFunction(..)
+            | GenericCommand::PrintSize(..)
+            | GenericCommand::Push(..)
+            | GenericCommand::Pop(..)
+            | GenericCommand::Include(..)
+            | GenericCommand::Input { .. }
+            | GenericCommand::Output { .. }
+            | GenericCommand::UserDefined(..) => false,
+        }
+    }
+
     /// The current egglog AST has strings even when resolved.
     /// We map over those strings with this function, used by sanitize_internal_symbols.
     pub fn map_string_symbols(

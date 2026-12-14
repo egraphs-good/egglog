@@ -557,6 +557,17 @@ impl EGraph {
         self
     }
 
+    /// Whether `input` uses a command that needs proofs enabled, such as `prove`.
+    /// Parse errors are returned as [`EGraph::parse_and_run_program`] would return them.
+    pub fn requires_proofs(&self, filename: Option<String>, input: &str) -> Result<bool, Error> {
+        // Parse with a copy so that the check doesn't advance this e-graph's fresh names.
+        let commands = self
+            .parser
+            .clone()
+            .get_program_from_string(filename, input)?;
+        Ok(commands.iter().any(Command::requires_proofs))
+    }
+
     /// Enable testing of getting proofs for all `check` commands.
     pub fn with_proof_testing(mut self) -> Self {
         self.proof_state.proof_testing = true;
