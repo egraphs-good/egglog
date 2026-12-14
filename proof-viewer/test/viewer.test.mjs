@@ -1,5 +1,5 @@
-// Tests for the proof viewer's parsing, outlines, and term layout. Run with
-// `node --test proof-viewer/test/`.
+// Tests for the proof viewer's parsing, outlines, and term layout. `make test`
+// runs them.
 //
 // The fixtures are the `prove` outputs snapshotted by `tests/proof_viewer.rs`,
 // so these tests check the viewer against how egglog currently prints proofs.
