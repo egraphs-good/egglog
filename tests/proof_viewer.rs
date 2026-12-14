@@ -1,7 +1,9 @@
-//! Tests for `prove-html` and the fixtures used by the proof viewer's own tests
-//! (`proof-viewer/test/`).
+//! Tests for `--visualize-proofs` and the fixtures used by the proof viewer's
+//! own tests (`proof-viewer/test/`).
 
 use egglog::*;
+use std::path::Path;
+use std::process::Command;
 
 const PROGRAM: &str = "
 (datatype Math (Num i64) (Add Math Math))
@@ -42,65 +44,65 @@ fn proof_viewer_fixtures() {
     }
 }
 
+/// `--visualize-proofs` writes each proof of each input file as a page that
+/// carries the proof and the program's rules, here from an earlier file.
 #[test]
-fn prove_html_writes_proof_page() {
-    let dir = std::env::temp_dir().join(format!("egglog-prove-html-{}", std::process::id()));
+fn visualize_proofs_writes_proof_pages() {
+    const PROVES: &str = "
+(prove (= $a (Add (Num 2) (Num 1))))
+(prove (= $a $a))
+";
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("visualize-proofs");
+    let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
+    let rules = dir.join("rules.egg");
+    let proofs = dir.join("proofs.egg");
+    std::fs::write(&rules, PROGRAM).unwrap();
+    std::fs::write(&proofs, PROVES).unwrap();
+    let pages = dir.join("pages");
+    let output = Command::new(env!("CARGO_BIN_EXE_egglog"))
+        .arg("--visualize-proofs")
+        .arg(&pages)
+        .args([&rules, &proofs])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 
     let mut egraph = EGraph::new_with_proofs();
-    egraph.fact_directory = Some(dir.clone());
     egraph.parse_and_run_program(None, PROGRAM).unwrap();
-    let html_outputs = egraph
-        .parse_and_run_program(
-            None,
-            "(prove-html \"proof.html\" (= $a (Add (Num 2) (Num 1))))",
-        )
-        .unwrap();
+    let texts: Vec<String> = egraph
+        .parse_and_run_program(None, PROVES)
+        .unwrap()
+        .iter()
+        .filter_map(|output| match output {
+            CommandOutput::ProveExists {
+                proof_store,
+                proof_id,
+            } => Some(proof_store.proof_to_string(*proof_id)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts.len(), 2);
 
-    let mut plain = EGraph::new_with_proofs();
-    plain.parse_and_run_program(None, PROGRAM).unwrap();
-    let prove_outputs = plain
-        .parse_and_run_program(None, "(prove (= $a (Add (Num 2) (Num 1))))")
-        .unwrap();
-
-    // `prove-html` prints the same proof as `prove`.
-    let proof_text = html_outputs.last().unwrap().to_string();
-    assert_eq!(proof_text, prove_outputs.last().unwrap().to_string());
-
-    let page = std::fs::read_to_string(dir.join("proof.html")).unwrap();
-    std::fs::remove_dir_all(&dir).unwrap();
-    assert!(page.contains(egglog::proof::VIEWER_JS));
+    let mut names: Vec<String> = std::fs::read_dir(&pages)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["proofs-1.html", "proofs-2.html"]);
     let escape = |text: &str| {
         text.replace('&', "&amp;")
             .replace('<', "&lt;")
             .replace('>', "&gt;")
     };
-    assert!(page.contains(&escape(&proof_text)));
-    // The page carries the program, run in an earlier call, for the viewer to
-    // show its rules as written.
-    assert!(page.contains(&escape(PROGRAM)));
-}
-
-#[test]
-fn prove_html_requires_proofs() {
-    let mut egraph = EGraph::default();
-    egraph.parse_and_run_program(None, PROGRAM).unwrap();
-    let err = egraph
-        .parse_and_run_program(None, "(prove-html \"proof.html\" (= $a $a))")
-        .unwrap_err();
-    assert!(err.to_string().contains("requires proofs"), "{err}");
-}
-
-#[test]
-fn prove_html_commands_print_and_reparse() {
-    let mut egraph = EGraph::default();
-    for text in [
-        "(prove-html \"proof.html\" (= (A) (B)) (C))",
-        "(prove-exists A :html \"proof.html\")",
-        "(prove-exists A)",
-    ] {
-        let commands = egraph.parse_program(None, text).unwrap();
-        assert_eq!(commands.len(), 1);
-        assert_eq!(commands[0].to_string(), text);
+    for (name, text) in names.iter().zip(&texts) {
+        let page = std::fs::read_to_string(pages.join(name)).unwrap();
+        assert!(page.contains(egglog::proof::VIEWER_JS));
+        assert!(page.contains(&escape(text)));
+        assert!(page.contains(&escape(PROGRAM)));
     }
 }

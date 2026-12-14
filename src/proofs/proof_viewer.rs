@@ -1,10 +1,11 @@
-//! egglog's proof viewer, and the standalone pages `prove-html` writes with it.
+//! egglog's proof viewer, and the standalone pages `--visualize-proofs` writes with it.
 
 /// The proof viewer: a dependency-free ES module whose `mount(element, proofText,
 /// { renderTerm })` renders the text printed by a `prove` command. It matches
 /// this version of egglog's proof format. See `proof-viewer/README.md`.
 pub const VIEWER_JS: &str = include_str!("../../proof-viewer/egglog-proof-viewer.mjs");
 
+#[cfg(feature = "bin")]
 const PAGE_HEAD: &str = r#"<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -22,14 +23,17 @@ const PAGE_HEAD: &str = r#"<!DOCTYPE html>
 <details><summary>Proof text</summary><pre id="proof-text">
 "#;
 
+#[cfg(feature = "bin")]
 const PAGE_PROGRAM: &str = r#"</pre></details>
 <pre id="program-text" hidden>
 "#;
 
+#[cfg(feature = "bin")]
 const PAGE_MIDDLE: &str = r#"</pre>
 <script type="module">
 "#;
 
+#[cfg(feature = "bin")]
 const PAGE_TAIL: &str = r#"
 const text = (id) => document.getElementById(id).textContent;
 mount("proof", text("proof-text"), { program: text("program-text") });
@@ -41,6 +45,7 @@ mount("proof", text("proof-text"), { program: text("program-text") });
 /// A self-contained HTML page that renders `proof_text`, the output of a
 /// `prove` command, with the default term renderer. `program` is the egglog
 /// program that printed it.
+#[cfg(feature = "bin")]
 pub(crate) fn proof_html(proof_text: &str, program: &str) -> String {
     // The texts go in <pre>s as escaped HTML; the page reads them back from
     // there. (The parser drops the newline that starts a <pre>.)
@@ -61,7 +66,7 @@ pub(crate) fn proof_html(proof_text: &str, program: &str) -> String {
     .concat()
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "bin"))]
 mod tests {
     use super::*;
 

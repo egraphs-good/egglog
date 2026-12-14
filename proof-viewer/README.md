@@ -35,16 +35,16 @@ An interactive view of the proofs printed by egglog's `prove` command.
 - **Facts** (a relation holding, or a term existing) are a derivation tree.
   Long lists of facts show ten at first.
 
-## Quick look: `prove-html`
+## Quick look: `--visualize-proofs`
 
 ```
-(prove-html "proof.html" (= $expr1 $expr2))
+egglog --visualize-proofs proofs/ program.egg
 ```
 
-Run with `--proofs`. `prove-html` proves its facts like `prove`, prints the same
-proof, and writes a standalone page that renders it with the default term
-renderer. The page carries the program's source, for the viewer to show its
-rules and functions.
+Runs the program with proofs on and writes each `prove` command's proof to
+`proofs/program-1.html`, `proofs/program-2.html`, …: standalone pages that render
+it with the default term renderer. Each page carries the program's source, for
+the viewer to show its rules and functions.
 
 ## Embedding
 

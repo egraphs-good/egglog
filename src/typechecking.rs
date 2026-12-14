@@ -563,7 +563,7 @@ impl EGraph {
                 // Should probably also resolve the function symbol here
                 ResolvedNCommand::PrintSize(span.clone(), n.clone())
             }
-            NCommand::ProveExists(span, constructor, html) => {
+            NCommand::ProveExists(span, constructor) => {
                 let func_type = self
                     .type_info
                     .get_func_type(constructor)
@@ -574,11 +574,7 @@ impl EGraph {
                         span.clone(),
                     ));
                 }
-                ResolvedNCommand::ProveExists(
-                    span.clone(),
-                    ResolvedCall::Func(func_type.clone()),
-                    html.clone(),
-                )
+                ResolvedNCommand::ProveExists(span.clone(), ResolvedCall::Func(func_type.clone()))
             }
             NCommand::Output { span, file, exprs } => {
                 let exprs = exprs

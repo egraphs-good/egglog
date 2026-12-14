@@ -334,35 +334,6 @@ pub struct EGraph {
     proof_check_program: Vec<ResolvedNCommand>,
 }
 
-impl EGraph {
-    /// The source files the program's rules and functions were written in,
-    /// and `span`'s, for the proof viewer to show rules as written.
-    fn program_source(&self, span: &Span) -> String {
-        let mut files: Vec<&Arc<egglog_ast::span::SrcFile>> = vec![];
-        let spans = self
-            .proof_check_program
-            .iter()
-            .filter_map(|command| match command {
-                ResolvedNCommand::NormRule { rule } => Some(&rule.span),
-                ResolvedNCommand::Function(decl) => Some(&decl.span),
-                _ => None,
-            })
-            .chain(once(span));
-        for span in spans {
-            if let Span::Egglog(span) = span
-                && !files.iter().any(|file| Arc::ptr_eq(file, &span.file))
-            {
-                files.push(&span.file);
-            }
-        }
-        files
-            .iter()
-            .map(|file| file.contents.as_str())
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
-}
-
 /// A user-defined command allows users to inject custom command that can be called
 /// in an egglog program.
 ///
@@ -1938,7 +1909,7 @@ impl EGraph {
                 return command.update(self, &exprs);
             }
 
-            ResolvedNCommand::ProveExists(span, resolved_call, html) => {
+            ResolvedNCommand::ProveExists(span, resolved_call) => {
                 let mut instrument = ProofInstrumentor { egraph: self };
                 let (proof_store, proof_id) =
                     instrument
@@ -1947,17 +1918,6 @@ impl EGraph {
                             span: span.clone(),
                             error,
                         })?;
-                if let Some(file) = html {
-                    let mut filename = self.fact_directory.clone().unwrap_or_default();
-                    filename.push(file.as_str());
-                    let page = proofs::proof_viewer::proof_html(
-                        &proof_store.proof_to_string(proof_id),
-                        &self.program_source(&span),
-                    );
-                    std::fs::write(&filename, page)
-                        .map_err(|e| Error::IoError(filename.clone(), e, span.clone()))?;
-                    log::info!("Wrote proof to '{}'.", filename.display());
-                }
                 return Ok(vec![CommandOutput::ProveExists {
                     proof_store,
                     proof_id,
