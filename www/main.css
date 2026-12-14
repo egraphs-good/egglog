@@ -66,6 +66,12 @@ pre {
     font: 0.95rem/1.45 ui-monospace, monospace;
 }
 
+#python .comment { color: #61615a; }
+#python .keyword { color: #822294; font-weight: bold; }
+#python .definition { color: #164e9a; }
+#python .decorator, #python .number { color: #994410; }
+#python .string { color: #14623e; }
+
 figure {
     margin: 1em 0;
 }

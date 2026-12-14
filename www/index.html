@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>egglog — Equality saturation and Datalog</title>
-  <meta name="description" content="Use egglog to prove expressions equal and optimize programs. Try an example in egglog or Python and explore the resulting e-graph.">
+  <meta name="description" content="egglog is a language that combines the benefits of equality saturation and datalog. It can be used for analysis, optimization, and synthesis of programs. It is the successor to the popular rust library egg.">
   <link rel="canonical" href="https://egraphs-good.github.io/egglog/">
   <link rel="icon" href="egg.svg" type="image/svg+xml">
   <link rel="stylesheet" id="visualizer-style" onerror="this.remove()"
@@ -26,14 +26,9 @@
   </header>
 
   <main>
-    <p><strong>egglog</strong> is a language for proving expressions equal and optimizing programs.
-      It combines the rule language of Datalog with equality saturation. You write rules
-      that describe which expressions are equal. egglog applies them and keeps the
-      equivalent forms together in a data structure called an <em>e-graph</em>.</p>
-
-    <h2>Proving two expressions equal</h2>
-    <p>Can egglog show that <strong>2 × (x + 3) = 6 + 2 × x</strong>?
-      Give it both expressions and a few rules for addition and multiplication.</p>
+    <p><strong>egglog</strong> is a language that combines the benefits of equality saturation and datalog.
+      It can be used for analysis, optimization, and synthesis of programs.
+      It is the successor to the popular rust library <a href="https://egraphs-good.github.io/">egg</a>.</p>
 
     <div role="tablist" aria-label="Example language" hidden>
       <button role="tab" id="egglog-tab" aria-controls="egglog">egglog</button>
@@ -59,31 +54,31 @@
 (check (= $expr1 $expr2))</code></pre>
 
     <noscript><h3>Python</h3></noscript>
-    <pre id="python" role="tabpanel" aria-labelledby="python-tab" tabindex="0"><code># pip install egglog
-from __future__ import annotations
-from egglog import *
+    <pre id="python" role="tabpanel" aria-labelledby="python-tab" tabindex="0"><code><span class="comment"># pip install egglog</span>
+<span class="keyword">from</span> __future__ <span class="keyword">import</span> annotations
+<span class="keyword">from</span> egglog <span class="keyword">import</span> *
 
-class Num(Expr):
-    def __init__(self, value: i64Like) -&gt; None: ...
+<span class="keyword">class</span> <span class="definition">Num</span>(Expr):
+    <span class="keyword">def</span> <span class="definition">__init__</span>(self, value: i64Like) -&gt; <span class="keyword">None</span>: ...
 
-    @classmethod
-    def var(cls, name: StringLike) -&gt; Num: ...
+    <span class="decorator">@classmethod</span>
+    <span class="keyword">def</span> <span class="definition">var</span>(cls, name: StringLike) -&gt; Num: ...
 
-    def __add__(self, other: Num) -&gt; Num: ...
-    def __mul__(self, other: Num) -&gt; Num: ...
+    <span class="keyword">def</span> <span class="definition">__add__</span>(self, other: Num) -&gt; Num: ...
+    <span class="keyword">def</span> <span class="definition">__mul__</span>(self, other: Num) -&gt; Num: ...
 
 egraph = EGraph()
-expr1 = egraph.let("expr1", Num(2) * (Num.var("x") + Num(3)))
-expr2 = egraph.let("expr2", Num(6) + Num(2) * Num.var("x"))
+expr1 = egraph.let(<span class="string">"expr1"</span>, Num(<span class="number">2</span>) * (Num.var(<span class="string">"x"</span>) + Num(<span class="number">3</span>)))
+expr2 = egraph.let(<span class="string">"expr2"</span>, Num(<span class="number">6</span>) + Num(<span class="number">2</span>) * Num.var(<span class="string">"x"</span>))
 
-@egraph.register
-def _num_rule(a: Num, b: Num, c: Num, i: i64, j: i64):
-    yield rewrite(a + b).to(b + a)
-    yield rewrite(a * (b + c)).to((a * b) + (a * c))
-    yield rewrite(Num(i) + Num(j)).to(Num(i + j))
-    yield rewrite(Num(i) * Num(j)).to(Num(i * j))
+<span class="decorator">@egraph.register</span>
+<span class="keyword">def</span> <span class="definition">_num_rule</span>(a: Num, b: Num, c: Num, i: i64, j: i64):
+    <span class="keyword">yield</span> rewrite(a + b).to(b + a)
+    <span class="keyword">yield</span> rewrite(a * (b + c)).to((a * b) + (a * c))
+    <span class="keyword">yield</span> rewrite(Num(i) + Num(j)).to(Num(i + j))
+    <span class="keyword">yield</span> rewrite(Num(i) * Num(j)).to(Num(i * j))
 
-egraph.run(10)
+egraph.run(<span class="number">10</span>)
 egraph.check(expr1 == expr2)</code></pre>
 
     <figure>
