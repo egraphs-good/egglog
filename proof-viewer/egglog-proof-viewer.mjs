@@ -7,18 +7,21 @@
 // `proofText` is the output of one `prove` command. An equality is shown as a
 // chain of terms, each obtained from the one before by one step (a rule, given
 // fact, merge, or container normalization) applied to the highlighted subterm.
-// egglog applies a rule to a term *equal* to the one in the chain; the premise
-// proving that equality is a nested chain next to the step. Small nested chains
-// start expanded, larger ones expand on click, and long chains are shown a page
-// at a time, so big proofs stay fast. A proof that a fact holds (or that a term
-// exists) is shown as its derivation tree.
+// When egglog applied a rule to a term equal to the one in the chain, the steps
+// to that term come first. The chain is an outline of at most 8 rows: a row can
+// stand for several steps (such as a rule application with the steps to its
+// match, or a sub-proof used in several places) and opens into its own
+// outline, so big proofs are explored a level at a time. A proof that a fact
+// holds (or that a term exists) is shown as its derivation tree.
 //
-// `renderTerm(term, { highlights })` is optional. It receives a parsed term,
-// `{ kind: "app", op, args }` or `{ kind: "lit", type, text }`, and returns a
-// DOM node or a plain-text string. `highlights` lists `{ path, class }`: `path`
-// is the child indices of a subterm, `class` is `epv-hl` for the subterm a step
-// rewrote or `epv-v0` ... `epv-v5` for a rule variable's binding. The default
-// renders s-expressions.
+// `renderTerm(term, { highlights, width, names })` is optional. It receives a
+// parsed term, `{ kind: "app", op, args }` or `{ kind: "lit", type, text }`,
+// and returns a DOM node or a plain-text string. `highlights` lists
+// `{ path, class }`: `path` is the child indices of a subterm, `class` is
+// `epv-hl` for the subterm a step rewrote or `epv-v0` ... `epv-v5` for a rule
+// variable's binding. The default renders s-expressions laid out like egglog
+// prints them, in `width` columns, showing long repeated subterms by the
+// names egglog's printer gave them (`names` maps a term's `key` to its name).
 
 // ---------------------------------------------------------------------------
 // Parsing
@@ -330,8 +333,15 @@ export function parseProof(text) {
     }
   }
   if (body === null) throw new Error("no proof found");
-  const root = new ProofBuilder(env).proof(body);
-  labelProofs(root);
+  const builder = new ProofBuilder(env);
+  const root = builder.proof(body);
+  countUses(root);
+  // The names egglog's printer gave repeated terms with `let`.
+  root.termNames = new Map();
+  for (const [name, form] of env) {
+    const term = builder.termMemo.get(builder.deref(form));
+    if (term && !root.termNames.has(term.key)) root.termNames.set(term.key, name);
+  }
   return root;
 }
 
@@ -399,24 +409,23 @@ export function ruleShape(p) {
   return p.shape;
 }
 
-// The sub-proofs whose chains are flattened into `p`'s chain (`inline`) and
-// the ones shown as nested chains (`nested`), in chain order.
-function chainParts(p) {
+// The sub-proofs whose chains make up `p`'s chain, in chain order.
+function chainChildren(p) {
   switch (p.kind) {
     case "Trans":
-      return { inline: [p.left, p.right], nested: [] };
+      return [p.left, p.right];
     case "Congr":
-      return { inline: [p.base, p.child], nested: [] };
+      return [p.base, p.child];
     case "Sym":
     case "ContainerNormalize":
-      return { inline: [p.inner], nested: [] };
+      return [p.inner];
     case "Rule": {
-      if (isReflexive(p)) return { inline: [], nested: [] };
+      if (isReflexive(p)) return [];
       const { before, after } = ruleShape(p);
-      return { inline: [], nested: [before, after].filter(Boolean).map((part) => part.proof) };
+      return [before, after].filter(Boolean).map((part) => part.proof);
     }
     default:
-      return { inline: [], nested: [] };
+      return [];
   }
 }
 
@@ -447,21 +456,28 @@ function countUp(root, memo, deps, combine) {
   return memo.get(root);
 }
 
-const rowsMemo = new WeakMap();
-const itemsMemo = new WeakMap();
+const stepsMemo = new WeakMap();
 
-/** The number of steps in `p`'s chain with every nested chain expanded (a BigInt). */
+/** The number of rewrite steps in `p`'s chain (a BigInt). */
 export function stepCount(p) {
-  const deps = (p) => [...chainParts(p).inline, ...chainParts(p).nested];
-  return countUp(p, rowsMemo, deps, (p) => deps(p).reduce((n, d) => n + rowsMemo.get(d), ownSteps(p)));
+  return countUp(p, stepsMemo, chainChildren, (p) =>
+    chainChildren(p).reduce((n, d) => n + stepsMemo.get(d), ownSteps(p)),
+  );
 }
 
-// The number of items in `p`'s chain, counting each nested chain as one.
-function itemCount(p) {
-  const deps = (p) => chainParts(p).inline;
-  return countUp(p, itemsMemo, deps, (p) =>
-    deps(p).reduce((n, d) => n + itemsMemo.get(d), ownSteps(p) + BigInt(chainParts(p).nested.length)),
-  );
+// Counts the places in the proof that refer to each sub-proof (`uses`).
+function countUses(root) {
+  const seen = new Set([root]);
+  const stack = [root];
+  while (stack.length > 0) {
+    for (const q of subproofs(stack.pop())) {
+      q.uses = (q.uses ?? 0) + 1;
+      if (!seen.has(q)) {
+        seen.add(q);
+        stack.push(q);
+      }
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -497,26 +513,13 @@ function step(proof, redex, result, direction, place) {
   };
 }
 
-function nested(rule, part, start, end, place) {
-  return {
-    type: "nested",
-    rule,
-    proof: part.proof,
-    reversed: part.reversed,
-    place,
-    path: place.path,
-    from: place.wrap(start),
-    to: place.wrap(end),
-  };
-}
-
 function flipItem(item) {
-  return item.type === "step"
-    ? { ...item, redex: item.result, result: item.redex, from: item.to, to: item.from, direction: -item.direction }
-    : { ...item, reversed: !item.reversed, from: item.to, to: item.from };
+  return { ...item, redex: item.result, result: item.redex, from: item.to, to: item.from, direction: -item.direction };
 }
 
-// The parts of `p`'s chain in proof order: frames to expand, and items.
+// The parts of `p`'s chain in proof order: frames (sub-proofs, with their
+// direction and place in the enclosing term) and step items. A rule's step
+// comes after the chain from the term in the chain to the term it matched.
 function expand(p, place) {
   const frame = (proof, reversed, at = place) => ({ proof, reversed, place: at });
   switch (p.kind) {
@@ -538,144 +541,325 @@ function expand(p, place) {
       if (p.kind !== "Rule") return [{ item: step(p, p.lhs, p.rhs, 0, place) }];
       const shape = ruleShape(p);
       const parts = [];
-      if (shape.before) parts.push({ item: nested(p, shape.before, p.lhs, shape.from, place) });
+      if (shape.before) parts.push(frame(shape.before.proof, shape.before.reversed));
       parts.push({ item: step(p, shape.from, shape.to, shape.direction, place) });
-      if (shape.after) parts.push({ item: nested(p, shape.after, shape.to, p.rhs, place) });
+      if (shape.after) parts.push(frame(shape.after.proof, shape.after.reversed));
       return parts;
     }
   }
 }
 
+// Pushes the parts of `frame` that have steps onto `stack`, so that they pop in
+// chain order.
+function pushParts(stack, frame) {
+  const parts = expand(frame.proof, frame.place).filter((part) => part.item || stepCount(part.proof) > 0n);
+  if (frame.reversed) {
+    for (const part of parts) stack.push(part.item ? { item: flipItem(part.item) } : { ...part, reversed: !part.reversed });
+  } else {
+    for (let i = parts.length - 1; i >= 0; i--) stack.push(parts[i]);
+  }
+}
+
 /**
- * The items of the chain proving `p`, from `p.lhs` to `p.rhs` (or back, if
- * `reversed`), generated lazily. Transitivity, symmetry, congruence, and
- * container normalization are flattened; congruence lifts steps into the
- * enclosing term, with `path` leading to the rewritten subterm. Items are
- * `step`s (`proof` rewrote `from` into `to`; `redex` and `result` are the
- * rewritten subterms) and `nested` chains (a rule's premise, proving that a
- * term in the chain equals the one the rule matched).
+ * The steps of the chain proving `p`, from `p.lhs` to `p.rhs` (or back, if
+ * `reversed`), generated lazily. Each step (`proof`) rewrote `from` into `to`,
+ * at `path`; `redex` and `result` are the rewritten subterms. A rule's step
+ * comes right after the steps proving that the term before them equals the
+ * term the rule matched.
  */
 export function* chainItems(p, reversed = false, place = TOP) {
   const stack = [{ proof: p, reversed, place }];
   while (stack.length > 0) {
     const top = stack.pop();
-    if (top.item) {
-      yield top.item;
-      continue;
-    }
-    const parts = expand(top.proof, top.place);
-    if (top.reversed) {
-      for (const part of parts) stack.push(part.item ? { item: flipItem(part.item) } : { ...part, reversed: !part.reversed });
-    } else {
-      for (let i = parts.length - 1; i >= 0; i--) stack.push(parts[i]);
-    }
+    if (top.item) yield top.item;
+    else pushParts(stack, top);
   }
 }
 
 /**
- * Flattens the chain proving `p` with every nested chain expanded, into the
- * terms `lhs = t1 = ... = rhs`: `steps[i]` rewrites `terms[i]` into
- * `terms[i + 1]`, and `steps[i].nesting` lists the nested chains it is in.
- * Stops after `limit` steps (`truncated`). `connected` is false if the steps do
- * not line up, which means the proof is malformed.
+ * Flattens the chain proving `p` into the terms `lhs = t1 = ... = rhs`:
+ * `steps[i]` rewrites `terms[i]` into `terms[i + 1]`. Stops after `limit` steps
+ * (`truncated`). `connected` is false if the steps do not line up, which means
+ * the proof is malformed.
  */
 export function flatten(p, { limit = Infinity } = {}) {
   const terms = [p.lhs];
   const steps = [];
-  const iterators = [chainItems(p)];
-  const nesting = [];
   let connected = true;
   let truncated = false;
-  while (iterators.length > 0) {
-    const next = iterators[iterators.length - 1].next();
-    if (next.done) {
-      iterators.pop();
-      nesting.pop();
-      continue;
-    }
-    const item = next.value;
-    if (item.type === "nested") {
-      iterators.push(chainItems(item.proof, item.reversed, item.place));
-      nesting.push(item);
-      continue;
-    }
+  for (const item of chainItems(p)) {
     if (steps.length >= limit) {
       truncated = true;
       break;
     }
     if (item.from.key !== terms[terms.length - 1].key) connected = false;
-    steps.push({ ...item, nesting: nesting.slice() });
+    steps.push(item);
     terms.push(item.to);
   }
   if (!truncated && terms[terms.length - 1].key !== p.rhs.key) connected = false;
   return { terms, steps, connected, truncated };
 }
 
-// For a proof of `t = t` with no steps: the rule, given fact, or merge that
-// made `t` exist.
-function existenceLeaf(p) {
+// ---------------------------------------------------------------------------
+// Outlines: a chain a few rows at a time
+
+// Rows in one level of an outline.
+const ROWS = 8;
+// Pieces listed when a group is opened; sub-proofs past this stay whole.
+const MAX_PIECES = 4096;
+// A sub-proof used in several places stays one group if it has at least this
+// many steps, as egglog's printer names repeated terms with `let`.
+const SHARED_STEPS = 3n;
+
+// Whether `p` is used in several places and big enough to label.
+function isShared(p) {
+  return p.uses > 1 && (isReflexive(p) ? derivationSize(p) > 1n : stepCount(p) >= SHARED_STEPS);
+}
+
+// Sub-proofs an outline keeps whole until opened: rule applications that first
+// rewrite to the term they matched, and shared sub-proofs.
+function isUnit(p) {
+  if (p.kind === "Rule" && !isReflexive(p)) {
+    const { before, after } = ruleShape(p);
+    if (before || after) return true;
+  }
+  return isShared(p);
+}
+
+function frameSegment(frame) {
+  const steps = stepCount(frame.proof);
+  if (steps === 1n) return chainItems(frame.proof, frame.reversed, frame.place).next().value;
+  const { proof, reversed, place } = frame;
+  const [from, to] = reversed ? [proof.rhs, proof.lhs] : [proof.lhs, proof.rhs];
+  return { type: "group", proof, reversed, place, from: place.wrap(from), to: place.wrap(to), steps };
+}
+
+function segmentSteps(segment) {
+  return segment.type === "step" ? 1n : segment.steps;
+}
+
+// The pieces of `frame`'s chain one level down: transitivity, symmetry,
+// congruence, and container normalization are flattened; units stay whole. If
+// `strict`, returns null when there are more than `limit` pieces; otherwise
+// sub-proofs left once there are `limit` pieces stay whole.
+function pieces(frame, limit, strict) {
+  const out = [];
+  const stack = [];
+  pushParts(stack, frame);
+  while (stack.length > 0) {
+    // Every frame on the stack has steps, so it becomes at least one piece.
+    if (strict && out.length + stack.length > limit) return null;
+    const top = stack.pop();
+    if (top.item) out.push(top.item);
+    else if (isUnit(top.proof) || out.length >= limit) out.push(frameSegment(top));
+    else pushParts(stack, top);
+  }
+  return out;
+}
+
+function range(parts) {
+  if (parts.length === 1) return parts[0];
+  const steps = parts.reduce((n, s) => n + segmentSteps(s), 0n);
+  return { type: "range", parts, from: parts[0].from, to: parts[parts.length - 1].to, steps };
+}
+
+// Drops the segments between two visits to the same term, since egglog's
+// chains sometimes rewrite a term and later come back to it.
+function withoutLoops(segments) {
+  const out = [];
+  const seen = new Map();
+  if (segments.length > 0) seen.set(segments[0].from.key, 0);
+  for (const segment of segments) {
+    const back = seen.get(segment.to.key);
+    if (back !== undefined) {
+      for (const dropped of out.splice(back)) seen.delete(dropped.to.key);
+    } else {
+      out.push(segment);
+      seen.set(segment.to.key, out.length);
+    }
+  }
+  // A chain from a term back to itself keeps its steps.
+  return out.length > 0 || segments.length === 0 ? out : segments;
+}
+
+// At most `ROWS` segments covering `segments`: opens the biggest groups while
+// their pieces fit, or splits a longer list into ranges.
+function layout(segments) {
+  segments = withoutLoops(segments);
+  if (segments.length > ROWS) {
+    const size = Math.ceil(segments.length / ROWS);
+    const ranges = [];
+    for (let i = 0; i < segments.length; i += size) ranges.push(range(segments.slice(i, i + size)));
+    return ranges;
+  }
+  segments = segments.slice();
   for (;;) {
-    if (isLeaf(p)) return p;
-    if (p.kind === "Sym" || p.kind === "ContainerNormalize") p = p.inner;
-    else if (p.kind === "Congr") p = p.base;
-    else if (p.kind === "Trans") p = p.left;
-    else return null;
-  }
-}
-
-// The premises a derivation shows under a rule or merge proving a fact.
-function derivationPremises(p) {
-  if (p.kind === "Merge") return [p.old, p.new];
-  if (p.kind !== "Rule") return [];
-  return p.premises.filter((q, i) => p.premises.indexOf(q) === i && !isPrimitiveFact(q));
-}
-
-// Labels the sub-proofs the view shows as units: nested chains, conditions,
-// and derivation premises. Units directly in the root's view come first, in
-// reading order, then units inside those, and so on. `uses` counts the places
-// in the proof that refer to a unit.
-function labelProofs(root) {
-  let next = 1;
-  // Chains hide proofs that a term exists, so only a derivation's own node
-  // (`top`) shows its premises.
-  const units = (p, top) => {
-    if (p.kind === "Rule" && !isReflexive(p) && p.name !== QUERY_RULE) {
-      const { before, conditions, after } = ruleShape(p);
-      return [before?.proof, ...conditions, after?.proof].filter(Boolean);
-    }
-    if (top && isLeaf(p) && (isReflexive(p) || p.name === QUERY_RULE)) return derivationPremises(p);
-    return [];
-  };
-  const walked = new Set();
-  const queue = [root];
-  for (let i = 0; i < queue.length; i++) {
-    // Walk the chain structure of `queue[i]`, in order, stopping at units.
-    const stack = [queue[i]];
-    while (stack.length > 0) {
-      const p = stack.pop();
-      if (walked.has(p)) continue;
-      walked.add(p);
-      for (const unit of units(p, p === queue[i])) {
-        unit.uses = (unit.uses ?? 0) + 1;
-        if (unit.label === undefined && unit.kind !== "Eval") {
-          unit.label = `P${next++}`;
-          queue.push(unit);
-        }
+    // Shared sub-proofs stay whole, so that they read as one labeled unit.
+    const groups = segments
+      .map((s, i) => i)
+      .filter((i) => segments[i].type === "group" && !isShared(segments[i].proof))
+      .sort((a, b) => (segments[a].steps < segments[b].steps ? 1 : segments[a].steps > segments[b].steps ? -1 : 0));
+    const i = groups.find((i) => {
+      const inner = pieces(segments[i], ROWS - segments.length + 1, true);
+      if (inner) {
+        segments.splice(i, 1, ...inner);
+        segments = withoutLoops(segments);
       }
-      stack.push(...chainParts(p).inline.slice().reverse());
+      return inner;
+    });
+    if (i !== undefined) continue;
+    // Fill the rows left with the biggest group's pieces, in ranges (a lone
+    // shared group too, rather than a single row).
+    const room = ROWS - segments.length + 1;
+    const j = groups[0] ?? (segments.length === 1 && segments[0].type === "group" ? 0 : undefined);
+    if (room >= 2 && j !== undefined) {
+      const inner = withoutLoops(pieces(segments[j], MAX_PIECES, false));
+      if (inner.length === 0) return withoutLoops(segments.filter((s, k) => k !== j));
+      const size = Math.ceil(inner.length / room);
+      const ranges = [];
+      for (let k = 0; k < inner.length; k += size) ranges.push(range(inner.slice(k, k + size)));
+      segments.splice(j, 1, ...ranges);
     }
+    return withoutLoops(segments);
   }
+}
+
+/**
+ * The top level of the outline of the chain proving `p`: at most 8 segments,
+ * each a `step` (see `chainItems`), a `group` (a sub-proof's chain, with its
+ * `proof`, `reversed`, and `place`), or a `range` of consecutive segments
+ * (`parts`). Groups and ranges rewrite `from` into `to` in `steps` steps (a
+ * BigInt); `openSegment` gives their own outline.
+ */
+export function chainOutline(p, reversed = false, place = TOP) {
+  return layout(pieces({ proof: p, reversed, place }, MAX_PIECES, false));
+}
+
+/** The outline of a group or range from `chainOutline`, at most 8 segments. */
+export function openSegment(segment) {
+  return layout(segment.type === "range" ? segment.parts : pieces(segment, MAX_PIECES, false));
+}
+
+// The path to the smallest subterm containing every difference between `a` and `b`.
+function changedPath(a, b) {
+  const path = [];
+  while (a.kind === "app" && b.kind === "app" && a.op === b.op && a.args.length === b.args.length) {
+    const differing = a.args.flatMap((arg, i) => (arg.key === b.args[i].key ? [] : [i]));
+    if (differing.length !== 1) break;
+    path.push(differing[0]);
+    a = a.args[differing[0]];
+    b = b.args[differing[0]];
+  }
+  return path;
+}
+
+// ---------------------------------------------------------------------------
+// Laying out terms
+
+// Subterms egglog's printer named are shown by name if they are at least this
+// long and the term around them does not fit on one line.
+const NAME_MIN = 40;
+
+function startsWith(path, prefix) {
+  return prefix.length <= path.length && prefix.every((index, i) => path[i] === index);
+}
+
+// Lays out `term` like egglog's printer: on one line if it fits in `width`
+// columns (from column `indent`), otherwise one argument per line, indented by
+// two. A subterm that does not fit is shown by the name egglog's printer gave
+// it, if it has one (`names` maps a term's key to its name), is long, and is
+// not in `expanded` (a set of keys). Writes to `out`: `text(s)`, `open(class)`
+// and `close()` around highlighted subterms, and `name(name, subterm)` for a
+// subterm shown by name.
+function layoutTerm(term, { highlights = [], width = 80, names, expanded } = {}, out) {
+  const within = (hls, path) => hls.filter((hl) => startsWith(hl.path, path));
+  // The name `t` is shown by, if any; a subterm with a highlight is shown in full.
+  const named = (t, hls) => {
+    const name = names?.get(t.key);
+    return name && t.key.length >= NAME_MIN && hls.length === 0 && !expanded?.has(t.key) ? name : null;
+  };
+  // The length of `t` on one line with its long named subterms shown by name.
+  const shortMemo = new Map();
+  const shortLength = (t, path, hls) => {
+    if (t.kind !== "app" || t.args.length === 0) return t.key.length;
+    if (hls.length === 0 && shortMemo.has(t.key)) return shortMemo.get(t.key);
+    let length = t.op.length + 2;
+    t.args.forEach((arg, i) => {
+      const at = [...path, i];
+      const inside = within(hls, at);
+      length += 1 + (named(arg, inside)?.length ?? shortLength(arg, at, inside));
+    });
+    if (hls.length === 0) shortMemo.set(t.key, length);
+    return length;
+  };
+  const openAt = (hls, path) => {
+    const here = hls.filter((hl) => hl.path.length === path.length);
+    for (const hl of here) out.open(hl.class);
+    return here.length;
+  };
+  const close = (n) => {
+    for (let i = 0; i < n; i++) out.close();
+  };
+  // `t` on one line; with `short`, its long named subterms are shown by name.
+  const inline = (t, path, hls, short) => {
+    const opened = openAt(hls, path);
+    const deeper = hls.filter((hl) => hl.path.length > path.length);
+    if (t.kind !== "app" || (deeper.length === 0 && !(short && shortLength(t, path, []) < t.key.length))) {
+      out.text(t.key);
+    } else {
+      out.text(`(${t.op}`);
+      t.args.forEach((arg, i) => {
+        const at = [...path, i];
+        const inside = within(deeper, at);
+        const name = short && named(arg, inside);
+        out.text(" ");
+        if (name) out.name(name, arg);
+        else inline(arg, at, inside, short);
+      });
+      out.text(")");
+    }
+    close(opened);
+  };
+  const visit = (t, path, hls, indent, top) => {
+    if (t.kind !== "app" || t.args.length === 0 || indent + t.key.length <= width) {
+      inline(t, path, hls, false);
+      return;
+    }
+    const name = !top && named(t, hls);
+    if (name) {
+      out.name(name, t);
+      return;
+    }
+    if (indent + shortLength(t, path, hls) <= width) {
+      inline(t, path, hls, true);
+      return;
+    }
+    const opened = openAt(hls, path);
+    out.text(`(${t.op}`);
+    t.args.forEach((arg, i) => {
+      const at = [...path, i];
+      out.text("\n" + " ".repeat(indent + 2));
+      visit(arg, at, within(hls, at), indent + 2, false);
+    });
+    out.text(")");
+    close(opened);
+  };
+  visit(term, [], highlights, 0, true);
+}
+
+/** `term` laid out as plain text by the default renderer (see `renderTermDefault`). */
+export function layoutTermText(term, options) {
+  let text = "";
+  layoutTerm(term, options, { text: (s) => (text += s), open() {}, close() {}, name: (name) => (text += name) });
+  return text;
 }
 
 // ---------------------------------------------------------------------------
 // Rendering
 
 const QUERY_RULE = "@prove_exists_rule";
-// Chain items rendered at a time; the rest wait behind a "more" button.
-const PAGE = 100;
-// Nested chains and derivations this small start expanded, while the view has
-// auto-expanded fewer than `AUTO_BUDGET` steps in total.
-const AUTO_NESTED = 4;
+// Derivations this small start expanded, while the view has auto-expanded
+// fewer than `AUTO_BUDGET` nodes in total.
 const AUTO_DERIVATION = 12;
 const AUTO_BUDGET = 60;
 const VARIABLE_COLORS = 6;
@@ -690,16 +874,17 @@ const STYLE = `
 .epv-v3 { background: rgba(168, 85, 247, 0.25); border-radius: 3px; }
 .epv-v4 { background: rgba(249, 115, 22, 0.28); border-radius: 3px; }
 .epv-v5 { background: rgba(20, 184, 166, 0.28); border-radius: 3px; }
+.epv-name { cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; color: #2563eb; }
 .epv-row { display: grid; grid-template-columns: 1.5em minmax(0, 1fr) minmax(0, max-content); gap: 0.75em; align-items: baseline; padding: 1px 4px; }
-.epv-step > summary, .epv-collapsed { cursor: pointer; list-style: none; }
+.epv-step > summary, .epv-collapsed, .epv-toggle { cursor: pointer; list-style: none; }
 .epv-step > summary::-webkit-details-marker { display: none; }
-.epv-step > summary:hover, .epv-collapsed:hover, .epv-node > summary:hover, .epv-caption:hover { background: rgba(127, 127, 127, 0.1); }
+.epv-step > summary:hover, .epv-collapsed:hover, .epv-toggle:hover, .epv-node > summary:hover { background: rgba(127, 127, 127, 0.1); }
 .epv-rel { opacity: 0.6; text-align: center; }
 .epv-why { opacity: 0.75; font-size: 0.85em; max-width: 45ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .epv-step > summary .epv-why::before, .epv-collapsed .epv-why::before { content: "\\25B8  "; }
 .epv-step[open] > summary .epv-why::before { content: "\\25BE  "; }
-.epv-nested { margin-left: 0.6em; border-left: 2px dashed rgba(127, 127, 127, 0.45); }
-.epv-caption { cursor: pointer; opacity: 0.7; font-size: 0.85em; padding: 0 4px 0 0.6em; }
+.epv-toggle { font-size: 0.85em; opacity: 0.75; }
+.epv-group-body { margin-left: 0.75em; padding-left: 0.5em; border-left: 2px solid rgba(127, 127, 127, 0.3); }
 .epv-label { display: inline-block; font-size: 0.75em; padding: 0 4px; margin-right: 6px; border: 1px solid rgba(127, 127, 127, 0.5); border-radius: 3px; opacity: 0.8; }
 .epv-body { margin: 2px 0 8px 2em; padding-left: 0.75em; border-left: 2px solid rgba(127, 127, 127, 0.3); }
 .epv-node > summary, .epv-premise > summary { cursor: pointer; padding: 1px 4px; }
@@ -711,7 +896,6 @@ const STYLE = `
 .epv-subst > summary { cursor: pointer; opacity: 0.7; font-size: 0.85em; }
 .epv-subst td { padding: 0 0.75em 0 0; vertical-align: baseline; }
 .epv-fact { margin: 0.5em 0; }
-.epv-more { margin: 2px 0 2px 2.25em; font: inherit; font-size: 0.85em; cursor: pointer; }
 `;
 
 function injectStyle(doc) {
@@ -731,54 +915,76 @@ function h(tag, attrs, ...children) {
   return el;
 }
 
-function startsWith(path, prefix) {
-  return prefix.length <= path.length && prefix.every((index, i) => path[i] === index);
-}
-
-function appendSexp(parent, term, path, highlights) {
-  const here = highlights.filter((hl) => startsWith(hl.path, path));
-  let target = parent;
-  for (const hl of here) {
-    if (hl.path.length === path.length) {
-      const span = h("span", { class: hl.class });
-      target.append(span);
-      target = span;
-    }
-  }
-  const deeper = here.filter((hl) => hl.path.length > path.length);
-  if (deeper.length === 0 || term.kind !== "app") {
-    target.append(term.key);
-    return;
-  }
-  target.append(`(${term.op}`);
-  term.args.forEach((arg, i) => {
-    target.append(" ");
-    appendSexp(target, arg, [...path, i], deeper);
+// Makes `el` act like a button: `action` runs on click, Enter, or Space.
+function onActivate(el, action) {
+  el.addEventListener("click", (e) => {
+    e.stopPropagation();
+    e.preventDefault();
+    action();
   });
-  target.append(")");
+  el.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.stopPropagation();
+      e.preventDefault();
+      action();
+    }
+  });
 }
 
-/** The default term renderer: an s-expression with highlighted subterms. */
-export function renderTermDefault(term, { highlights = [] } = {}) {
+function clip(s, n = 300) {
+  return s.length > n ? `${s.slice(0, n)}…` : s;
+}
+
+// Lays out `term` into `root`. Clicking a name lays the term out again with
+// that subterm shown in full.
+function fillTerm(root, term, options) {
+  root.replaceChildren();
+  const open = [root];
+  layoutTerm(term, options, {
+    text: (s) => open[open.length - 1].append(s),
+    open: (cls) => {
+      const span = h("span", { class: cls });
+      open[open.length - 1].append(span);
+      open.push(span);
+    },
+    close: () => open.pop(),
+    name: (name, subterm) => {
+      const chip = h("span", { class: "epv-name", role: "button", tabindex: "0", title: `${name} = ${clip(subterm.key)}` }, name);
+      onActivate(chip, () => fillTerm(root, term, { ...options, expanded: new Set([...(options.expanded ?? []), subterm.key]) }));
+      open[open.length - 1].append(chip);
+    },
+  });
+}
+
+/**
+ * The default term renderer: an s-expression laid out like egglog prints it,
+ * in `width` columns, with highlighted subterms. Long subterms named in
+ * `names` are shown by name in terms that do not fit on one line; clicking a
+ * name shows the subterm.
+ */
+export function renderTermDefault(term, options = {}) {
   const span = h("span", { class: "epv-sexp" });
-  appendSexp(span, term, [], highlights);
+  fillTerm(span, term, options);
   return span;
 }
 
 function renderTerm(ctx, term, highlights = []) {
-  const rendered = ctx.renderTerm(term, { highlights });
+  const rendered = ctx.renderTerm(term, { highlights, width: ctx.width, names: ctx.names });
   return typeof rendered === "string" ? document.createTextNode(rendered) : rendered;
 }
 
-// The rewritten subterm of a chain row, unless the whole term was rewritten.
-function rewritten(item) {
-  return item.path.length > 0 ? [{ path: item.path, class: "epv-hl" }] : [];
+// Highlights the subterm a step rewrote, or else the part of a row's term that
+// changed, unless that is the whole term.
+function changed(segment) {
+  const path = segment.type === "step" && segment.path.length > 0 ? segment.path : changedPath(segment.from, segment.to);
+  return path.length > 0 ? [{ path, class: "epv-hl" }] : [];
 }
 
-function labelBadge(p) {
-  if (!p.label) return null;
-  const title = p.uses > 1 ? `${p.label} is used ${p.uses} times in this proof` : null;
-  return h("span", { class: "epv-label", title }, p.label);
+// A label for a shared sub-proof, the same wherever it appears.
+function labelBadge(ctx, p) {
+  if (!isShared(p)) return null;
+  if (!ctx.labels.has(p)) ctx.labels.set(p, `P${ctx.labels.size + 1}`);
+  return h("span", { class: "epv-label", title: `This sub-proof is used in ${p.uses} places` }, ctx.labels.get(p));
 }
 
 function oneLine(s) {
@@ -799,6 +1005,10 @@ function describe(p) {
     default:
       return p.kind;
   }
+}
+
+function stepsText(n) {
+  return `${n} step${n === 1n ? "" : "s"}`;
 }
 
 // Rule variables shown to the reader, each with its color class.
@@ -863,7 +1073,7 @@ function lazyDetails(attrs, summary, build, open = false) {
   return details;
 }
 
-// Takes `n` from the view's budget of automatically expanded steps, if it fits.
+// Takes `n` from the view's budget of automatically expanded nodes, if it fits.
 function autoExpand(ctx, n, limit) {
   if (n > BigInt(limit) || n > BigInt(ctx.budget)) return false;
   ctx.budget -= Number(n);
@@ -906,73 +1116,73 @@ function stepView(ctx, item) {
   const title = describe(p) + (item.direction < 0 ? " (applied right to left)" : "");
   const cells = [
     h("span", { class: "epv-rel" }, "="),
-    h("span", {}, renderTerm(ctx, item.to, rewritten(item))),
+    h("span", {}, renderTerm(ctx, item.to, changed(item))),
     h("span", { class: "epv-why", title }, item.direction < 0 ? "← " : "", describe(p)),
   ];
   if (p.kind !== "Rule" && p.kind !== "Merge") return h("div", { class: "epv-row" }, ...cells);
   return lazyDetails({ class: "epv-step" }, h("summary", { class: "epv-row" }, ...cells), () => stepDetails(ctx, item));
 }
 
-// A rule's premise, as a nested chain: one row until expanded.
-function nestedView(ctx, item, open = autoExpand(ctx, stepCount(item.proof), AUTO_NESTED)) {
-  const about = `premise of ${describe(item.rule)}`;
-  if (!open) {
-    const steps = stepCount(item.proof);
-    const row = h(
+function segmentView(ctx, segment) {
+  return segment.type === "step" ? stepView(ctx, segment) : groupView(ctx, segment, false);
+}
+
+// Several steps: one row, to the term they end at, until opened.
+function groupView(ctx, segment, open) {
+  const badge = segment.type === "group" ? labelBadge(ctx, segment.proof) : null;
+  let view;
+  if (open) {
+    const head = h(
       "div",
-      { class: "epv-row epv-collapsed", role: "button", tabindex: "0" },
-      h("span", { class: "epv-rel" }, "="),
-      h("span", {}, renderTerm(ctx, item.to, rewritten(item))),
-      h("span", { class: "epv-why", title: about }, labelBadge(item.proof), `${steps} step${steps === 1n ? "" : "s"} · ${about}`),
+      { class: "epv-row epv-toggle", role: "button", tabindex: "0", "aria-expanded": "true", title: "hide these steps" },
+      h("span", { class: "epv-rel" }),
+      h("span", {}, "▾ ", badge, stepsText(segment.steps)),
     );
-    const expand = () => row.replaceWith(nestedView(ctx, item, true));
-    row.addEventListener("click", expand);
-    row.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        expand();
-      }
-    });
-    return row;
+    const body = h("div", { class: "epv-group-body" });
+    for (const s of openSegment(segment)) body.append(segmentView(ctx, s));
+    view = h("div", { class: "epv-group" }, head, body);
+    onActivate(head, () => view.replaceWith(groupView(ctx, segment, false)));
+  } else {
+    view = h(
+      "div",
+      { class: "epv-row epv-collapsed", role: "button", tabindex: "0", "aria-expanded": "false", title: "show these steps" },
+      h("span", { class: "epv-rel" }, "="),
+      h("span", {}, renderTerm(ctx, segment.to, changed(segment))),
+      h("span", { class: "epv-why" }, badge, stepsText(segment.steps)),
+    );
+    onActivate(view, () => view.replaceWith(groupView(ctx, segment, true)));
   }
-  const caption = h("div", { class: "epv-caption", role: "button", tabindex: "0", title: "collapse" }, "▾ ", labelBadge(item.proof), about);
-  const view = h("div", { class: "epv-nested" }, caption);
-  caption.addEventListener("click", () => view.replaceWith(nestedView(ctx, item, false)));
-  appendItems(ctx, view, chainItems(item.proof, item.reversed, item.place), itemCount(item.proof));
   return view;
 }
 
-// Renders chain items a page at a time.
-function appendItems(ctx, container, items, remaining, first = items.next()) {
-  let next = first;
-  for (let shown = 0; !next.done; shown++) {
-    if (shown === PAGE) {
-      const pending = next;
-      const more = h("button", { class: "epv-more", type: "button" }, `show more (${remaining} steps left)`);
-      more.addEventListener("click", () => {
-        const page = document.createDocumentFragment();
-        appendItems(ctx, page, items, remaining, pending);
-        more.replaceWith(page);
-      });
-      container.append(more);
-      return;
-    }
-    const item = next.value;
-    container.append(item.type === "step" ? stepView(ctx, item) : nestedView(ctx, item));
-    if (remaining > 0n) remaining--;
-    next = items.next();
-  }
-}
-
-// The chain of steps proving `p`, one row per term.
+// The chain of steps proving `p`, as an outline.
 function chainView(ctx, p) {
   const view = h("div", { class: "epv-chain" });
   if (stepCount(p) <= 10000n && !flatten(p).connected) {
     view.append(h("div", { class: "epv-error" }, "Warning: the steps of this proof do not connect."));
   }
   view.append(h("div", { class: "epv-row" }, h("span", { class: "epv-rel" }), h("span", {}, renderTerm(ctx, p.lhs))));
-  appendItems(ctx, view, chainItems(p), itemCount(p));
+  for (const segment of chainOutline(p)) view.append(segmentView(ctx, segment));
   return view;
+}
+
+// For a proof of `t = t` with no steps: the rule, given fact, or merge that
+// made `t` exist.
+function existenceLeaf(p) {
+  for (;;) {
+    if (isLeaf(p)) return p;
+    if (p.kind === "Sym" || p.kind === "ContainerNormalize") p = p.inner;
+    else if (p.kind === "Congr") p = p.base;
+    else if (p.kind === "Trans") p = p.left;
+    else return null;
+  }
+}
+
+// The premises a derivation shows under a rule or merge proving a fact.
+function derivationPremises(p) {
+  if (p.kind === "Merge") return [p.old, p.new];
+  if (p.kind !== "Rule") return [];
+  return p.premises.filter((q, i) => p.premises.indexOf(q) === i && !isPrimitiveFact(q));
 }
 
 const sizeMemo = new WeakMap();
@@ -987,7 +1197,8 @@ function derivationSize(p) {
 // How a fact (`t = t`) holds: the rule, given fact, or merge that derived it,
 // with its premises below.
 function derivationView(ctx, p, open = autoExpand(ctx, derivationSize(p), AUTO_DERIVATION)) {
-  const line = (tag) => h(tag, { class: tag === "div" ? "epv-line" : null }, labelBadge(p), renderTerm(ctx, p.lhs), h("span", { class: "epv-muted" }, ` — ${describe(p)}`));
+  const line = (tag) =>
+    h(tag, { class: tag === "div" ? "epv-line" : null }, labelBadge(ctx, p), renderTerm(ctx, p.lhs), h("span", { class: "epv-muted" }, ` — ${describe(p)}`));
   const premises = derivationPremises(p);
   if (premises.length === 0 && p.kind !== "Rule") return line("div");
   return lazyDetails(
@@ -1016,11 +1227,11 @@ function factView(ctx, p, open) {
   if (isReflexive(p)) {
     if (isLeaf(p)) return derivationView(ctx, p, open);
     // A chain from `t` back to `t`, e.g. through a container normalization.
-    if (itemCount(p) > 0n) return h("div", { class: "epv-fact" }, chainView(ctx, p));
+    if (stepCount(p) > 0n) return h("div", { class: "epv-fact" }, chainView(ctx, p));
     const leaf = existenceLeaf(p);
     return leaf ? derivationView(ctx, leaf, open) : h("div", { class: "epv-line" }, renderTerm(ctx, p.lhs));
   }
-  const summary = h("summary", {}, labelBadge(p), renderTerm(ctx, p.lhs), " = ", renderTerm(ctx, p.rhs));
+  const summary = h("summary", {}, labelBadge(ctx, p), renderTerm(ctx, p.lhs), " = ", renderTerm(ctx, p.rhs));
   return lazyDetails({ class: "epv-premise" }, summary, () => h("div", { class: "epv-body" }, chainView(ctx, p)), open);
 }
 
@@ -1038,12 +1249,23 @@ function proofView(ctx, root) {
   return isReflexive(root) ? factView(ctx, root, true) : chainView(ctx, root);
 }
 
+// Columns available for terms in `el`'s rows, from its width.
+function measureWidth(el) {
+  const probe = h("span", { class: "epv-sexp", style: "position: absolute; visibility: hidden; white-space: pre" }, "0".repeat(40));
+  el.append(probe);
+  const column = probe.getBoundingClientRect().width / 40;
+  probe.remove();
+  const columns = column > 0 ? Math.floor(el.clientWidth / column) : 0;
+  return columns > 0 ? Math.max(40, Math.min(100, columns - 50)) : 80;
+}
+
 /**
  * Renders the proof printed by one `prove` command into `target` (an element or
- * its id), replacing its contents. Returns the parsed proof, or null (after
+ * its id), replacing its contents. Terms are laid out in `width` columns (by
+ * default, what fits in `target`). Returns the parsed proof, or null (after
  * showing the error) if the text could not be parsed.
  */
-export function mount(target, proofText, { renderTerm = renderTermDefault } = {}) {
+export function mount(target, proofText, { renderTerm = renderTermDefault, width } = {}) {
   const el = typeof target === "string" ? document.getElementById(target) : target;
   if (!el) throw new Error(`egglog proof viewer: no element ${target}`);
   injectStyle(el.ownerDocument);
@@ -1054,7 +1276,7 @@ export function mount(target, proofText, { renderTerm = renderTermDefault } = {}
     el.replaceChildren(h("div", { class: "epv epv-error" }, `Could not read the proof: ${e.message}`), h("pre", {}, proofText));
     return null;
   }
-  const ctx = { renderTerm, budget: AUTO_BUDGET };
+  const ctx = { renderTerm, budget: AUTO_BUDGET, labels: new Map(), width: width ?? measureWidth(el), names: root.termNames };
   el.replaceChildren(h("div", { class: "epv" }, proofView(ctx, root)));
   return root;
 }

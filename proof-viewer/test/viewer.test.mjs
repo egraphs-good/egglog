@@ -1,4 +1,4 @@
-// Tests for the proof viewer's parsing and flattening. Run with
+// Tests for the proof viewer's parsing, outlines, and term layout. Run with
 // `node --test proof-viewer/test/`.
 //
 // The fixtures are the `prove` outputs snapshotted by `tests/proof_viewer.rs`,
@@ -10,7 +10,19 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { chainItems, flatten, isReflexive, parseProof, ruleShape, stepCount, subproofs, termToString } from "../egglog-proof-viewer.mjs";
+import {
+  chainItems,
+  chainOutline,
+  flatten,
+  isReflexive,
+  layoutTermText,
+  openSegment,
+  parseProof,
+  ruleShape,
+  stepCount,
+  subproofs,
+  termToString,
+} from "../egglog-proof-viewer.mjs";
 
 const snapshots = join(dirname(fileURLToPath(import.meta.url)), "../../tests/snapshots");
 
@@ -44,6 +56,27 @@ function allProofs(root) {
 
 const show = (chain) => chain.terms.map(termToString);
 
+// Opens every group and range of an outline, checking that each level has at
+// most 8 rows that connect and never revisit a term, and that each row's steps
+// lead from its start to its end.
+function openAll(segments) {
+  assert.ok(segments.length <= 8, `${segments.length} rows`);
+  const terms = new Set([segments[0]?.from.key]);
+  for (const [i, s] of segments.entries()) {
+    if (i > 0) assert.equal(s.from.key, segments[i - 1].to.key);
+    assert.ok(!terms.has(s.to.key), "a level of the outline revisits a term");
+    terms.add(s.to.key);
+  }
+  return segments.flatMap((s) => {
+    if (s.type === "step") return [s];
+    const steps = openAll(openSegment(s));
+    assert.ok(BigInt(steps.length) <= s.steps);
+    assert.equal(steps[0].from.key, s.from.key);
+    assert.equal(steps.at(-1).to.key, s.to.key);
+    return steps;
+  });
+}
+
 test("fixtures exist", () => {
   assert.ok(fixtures().size >= 5);
 });
@@ -51,7 +84,6 @@ test("fixtures exist", () => {
 test("every sub-proof of every fixture flattens into a connected chain", () => {
   for (const [name, proofs] of fixtures()) {
     for (const text of proofs) {
-      const labels = new Set();
       for (const proof of allProofs(parseProof(text))) {
         if (proof.kind === "Eval") continue;
         const chain = flatten(proof);
@@ -59,18 +91,28 @@ test("every sub-proof of every fixture flattens into a connected chain", () => {
         assert.equal(chain.terms[0].key, proof.lhs.key, name);
         assert.equal(chain.terms.at(-1).key, proof.rhs.key, name);
         assert.equal(BigInt(chain.steps.length), stepCount(proof), name);
-        if (proof.label) {
-          assert.ok(!labels.has(proof.label), `${name}: duplicate label ${proof.label}`);
-          labels.add(proof.label);
+        // Opening the whole outline gives the same steps, without detours.
+        if (isReflexive(proof)) continue;
+        const opened = openAll(chainOutline(proof));
+        assert.equal(opened.at(-1).to.key, proof.rhs.key, name);
+        if (new Set(chain.terms.map((t) => t.key)).size === chain.terms.length) {
+          assert.deepEqual(
+            opened.map((s) => [s.proof, s.to.key]),
+            chain.steps.map((s) => [s.proof, s.to.key]),
+            name,
+          );
+        } else {
+          assert.ok(opened.length < chain.steps.length, name);
         }
       }
     }
   }
 });
 
-test("eqsat-basic: the premise a rule matched through is a nested chain before it", () => {
+test("eqsat-basic: the steps to the term a rule matched come before the rule", () => {
   const [text] = fixtures().get("eqsat_basic_proof");
-  const chain = flatten(parseProof(text));
+  const root = parseProof(text);
+  const chain = flatten(root);
   assert.deepEqual(show(chain), [
     '(Mul (Num 2) (Add (Var "x") (Num 3)))',
     '(Add (Mul (Num 2) (Var "x")) (Mul (Num 2) (Num 3)))',
@@ -94,13 +136,10 @@ test("eqsat-basic: the premise a rule matched through is a nested chain before i
       [1, [0]],
     ],
   );
-  // Distributivity is the premise that lets commutativity match.
-  const [nesting] = chain.steps[0].nesting;
-  assert.equal(nesting.rule, chain.steps[1].proof);
-  assert.equal(nesting.proof.label, "P1");
+  // Three steps fit in one level of the outline.
   assert.deepEqual(
-    chain.steps.slice(1).map((s) => s.nesting.length),
-    [0, 0],
+    chainOutline(root).map((s) => s.type),
+    ["step", "step", "step"],
   );
   // The rule step rewrote exactly the term its pattern matched.
   assert.equal(termToString(chain.steps[1].redex), '(Add (Mul (Num 2) (Var "x")) (Mul (Num 2) (Num 3)))');
@@ -111,14 +150,13 @@ test("path: a proof that a fact holds is a derivation, not a chain", () => {
   const root = parseProof(text);
   assert.ok(isReflexive(root));
   assert.equal(flatten(root).steps.length, 0);
-  assert.equal(root.label, undefined);
   assert.deepEqual(
-    root.premises.map((p) => `${p.label} ${termToString(p.lhs)}`),
-    ["P1 (path 1 3)", "P2 (edge 3 4)"],
+    root.premises.map((p) => termToString(p.lhs)),
+    ["(path 1 3)", "(edge 3 4)"],
   );
   assert.deepEqual(
-    root.premises[0].premises.map((p) => p.label),
-    ["P3", "P4"],
+    root.premises[0].premises.map((p) => termToString(p.lhs)),
+    ["(path 1 2)", "(edge 2 3)"],
   );
 });
 
@@ -136,13 +174,32 @@ test("container-set-collapse: congruence into a container, then normalization", 
   assert.equal(chain.steps[1].proof.kind, "ContainerNormalize");
 });
 
-test("shared sub-proofs are one object with one label", () => {
+test("shared sub-proofs are one object", () => {
   const [text] = fixtures().get("commute_collapse");
   const root = parseProof(text);
   const sym = root.left;
   const premise = root.right.inner.premises[0];
   assert.equal(sym, premise);
-  assert.ok(sym.label);
+  assert.equal(sym.uses, 2);
+});
+
+test("a sub-proof used in several places stays one group in the outline", () => {
+  const proof = parseProof(`
+    (let s (Trans (= (A) (D)) (Fiat (= (A) (B))) (Trans (= (B) (D)) (Fiat (= (B) (C))) (Fiat (= (C) (D))))))
+    (Trans (= (A) (A)) s (Sym (= (D) (A)) s))`);
+  const outline = chainOutline(proof);
+  assert.deepEqual(
+    outline.map((s) => [s.type, s.steps]),
+    [
+      ["group", 3n],
+      ["group", 3n],
+    ],
+  );
+  assert.equal(outline[0].proof, outline[1].proof);
+  assert.deepEqual(
+    openSegment(outline[1]).map((s) => termToString(s.to)),
+    ["(C)", "(B)", "(A)"],
+  );
 });
 
 test("a rule's other premises are its conditions", () => {
@@ -169,7 +226,6 @@ test("a premise about the rule's result side comes after the step", () => {
   const chain = flatten(proof);
   assert.deepEqual(show(chain), ["(X)", "(F (X))", "(Y)"]);
   assert.equal(chain.steps[0].direction, -1);
-  assert.equal(chain.steps[1].nesting.length, 1);
 });
 
 test("literals", () => {
@@ -225,6 +281,19 @@ test("deeply nested proofs parse and flatten without overflowing the stack", () 
   const chain = flatten(proof);
   assert.ok(chain.connected);
   assert.equal(termToString(chain.terms.at(-1)), "(A 100000)");
+  // The outline splits the chain into at most 8 rows at each level.
+  let outline = chainOutline(proof);
+  assert.equal(
+    outline.reduce((n, s) => n + (s.type === "step" ? 1n : s.steps), 0n),
+    100000n,
+  );
+  let depth = 0;
+  for (; outline[0].type !== "step"; depth++) {
+    assert.ok(outline.length <= 8);
+    outline = openSegment(outline[0]);
+  }
+  assert.ok(depth <= 8, `${depth} levels`);
+  assert.equal(termToString(outline[0].to), "(A 1)");
 });
 
 test("chains are generated lazily, however large the shared proof unfolds", () => {
@@ -246,6 +315,59 @@ test("chains are generated lazily, however large the shared proof unfolds", () =
   const { steps, truncated } = flatten(proof, { limit: 1000 });
   assert.ok(truncated);
   assert.equal(steps.length, 1000);
+  // Its outline opens a level at a time.
+  let outline = chainOutline(proof);
+  for (let depth = 0; outline[0].type !== "step"; depth++) {
+    assert.ok(depth < 200);
+    assert.ok(outline.length <= 8);
+    outline = openSegment(outline[0]);
+  }
+  assert.equal(termToString(outline[0].to), "(B)");
+});
+
+test("the outline skips detours back to an earlier term", () => {
+  const proof = parseProof(`
+    (Trans (= (A) (D))
+      (Trans (= (A) (A)) (Fiat (= (A) (B))) (Trans (= (B) (A)) (Fiat (= (B) (C))) (Fiat (= (C) (A)))))
+      (Fiat (= (A) (D))))`);
+  assert.equal(stepCount(proof), 4n);
+  assert.deepEqual(
+    chainOutline(proof).map((s) => termToString(s.to)),
+    ["(D)"],
+  );
+});
+
+test("terms are laid out like egglog prints them", () => {
+  const term = parseProof(`(Fiat (= (Add (Mul (Num 2) (Var "x")) (Mul (Num 2) (Num 3))) (Add (Num 1) (Num 1))))`).lhs;
+  assert.equal(layoutTermText(term, { width: 80 }), '(Add (Mul (Num 2) (Var "x")) (Mul (Num 2) (Num 3)))');
+  assert.equal(
+    layoutTermText(term, { width: 30 }),
+    ['(Add', '  (Mul (Num 2) (Var "x"))', "  (Mul (Num 2) (Num 3)))"].join("\n"),
+  );
+  assert.equal(
+    layoutTermText(term, { width: 24 }),
+    ["(Add", "  (Mul", "    (Num 2)", '    (Var "x"))', "  (Mul (Num 2) (Num 3)))"].join("\n"),
+  );
+});
+
+test("long subterms egglog's printer named are shown by name when a term does not fit", () => {
+  const big = '(Pair (Long "aaaaaaaaaaaaaaaaaaaa") (Long "bbbbbbbbbbbbbbbbbbbb"))';
+  const root = parseProof(`
+    (let t_1 ${big})
+    (let t_2 (Small 1))
+    (Fiat (= (F t_1 t_2 (G t_1)) (F t_1 t_2 (G t_1))))`);
+  assert.equal(root.termNames.get(parseProof(`(Fiat (= ${big} ${big}))`).lhs.key), "t_1");
+  const term = root.lhs;
+  const options = { width: 40, names: root.termNames };
+  // Small named terms are shown in full; the long one by name.
+  assert.equal(layoutTermText(term, options), "(F t_1 (Small 1) (G t_1))");
+  // A term that fits is shown in full.
+  assert.equal(layoutTermText(term, { ...options, width: 200 }), term.key);
+  // So is a subterm with a highlight in it.
+  assert.equal(
+    layoutTermText(term, { ...options, highlights: [{ path: [0, 1], class: "epv-hl" }] }),
+    ["(F", "  (Pair", '    (Long "aaaaaaaaaaaaaaaaaaaa")', '    (Long "bbbbbbbbbbbbbbbbbbbb"))', "  (Small 1)", "  (G t_1))"].join("\n"),
+  );
 });
 
 test("malformed input is rejected", () => {
