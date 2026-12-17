@@ -51,6 +51,7 @@ pub(super) struct FrameUpdates<'rows, 'exec> {
 }
 
 impl<'rows, 'exec> FrameUpdates<'rows, 'exec> {
+    #[cfg(test)]
     pub(super) fn with_capacity(capacity: usize) -> FrameUpdates<'rows, 'exec> {
         FrameUpdates {
             // A two-prober frame commonly contains one binding, two atom
@@ -61,6 +62,12 @@ impl<'rows, 'exec> FrameUpdates<'rows, 'exec> {
             last_start: 0,
             last_subset_start: 0,
         }
+    }
+
+    /// Whether this buffer holds reusable capacity.
+    #[inline]
+    pub(super) fn has_capacity(&self) -> bool {
+        self.updates.capacity() > 0 || self.subsets.capacity() > 0
     }
 
     /// Bind `var` to `val` in the current frame.
@@ -117,6 +124,10 @@ impl<'rows, 'exec> FrameUpdates<'rows, 'exec> {
         self.frames = 0;
         self.last_start = 0;
         self.last_subset_start = 0;
+        if self.updates.is_empty() {
+            debug_assert!(self.subsets.is_empty());
+            return;
+        }
         {
             let mut subsets = self.subsets.drain(..);
             for update in self.updates.drain(..) {

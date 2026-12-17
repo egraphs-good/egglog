@@ -1351,7 +1351,7 @@ impl<'a, 'state, 'exec> JoinState<'a, 'state, 'exec> {
                 estimate_size(&stages.instrs[order.get(0)], binding_info),
                 partitions.len(),
             );
-            let mut updates = FrameUpdates::with_capacity(0);
+            let mut updates = FrameUpdates::default();
             for partition in partitions {
                 let db = self.db;
                 let exec_state_for_factory = self.exec_state;
@@ -1609,12 +1609,13 @@ impl<'a, 'state, 'exec> JoinState<'a, 'state, 'exec> {
         // Helper macros (not their own methods to appease the borrow checker).
         macro_rules! drain_updates_body {
             ($updates:expr) => {{
-                if self.exec_state.should_stop() {
+                if $updates.frames() == 0 {
+                    $updates.clear();
+                } else if self.exec_state.should_stop() {
                     return;
-                }
-                // Reject serial buffers first so coarse partition jobs avoid
-                // policy lookups as well as live-state cloning.
-                if action_buf.supports_parallel_drain()
+                } else if action_buf.supports_parallel_drain()
+                    // Reject serial buffers first so coarse partition jobs avoid
+                    // policy lookups as well as live-state cloning.
                     && free_join_can_fork(cur, instr_order.len(), cur_size, $updates.frames())
                     && action_buf.has_available_parallelism()
                 {
@@ -1781,7 +1782,7 @@ impl<'a, 'state, 'exec> JoinState<'a, 'state, 'exec> {
                             prepared.resolve(&prepared_indexes[0]),
                         ),
                     );
-                    let mut updates = FrameUpdates::with_capacity(cmp::min(chunk_size, cur_size));
+                    let mut updates = binding_info.take_frame_updates();
                     for_each_leader!(prober, |val, x| {
                         updates.push_binding(*var, val[0]);
                         x.refine(a.atom, &mut updates);
@@ -1791,6 +1792,7 @@ impl<'a, 'state, 'exec> JoinState<'a, 'state, 'exec> {
                         }
                     });
                     drain_updates!(updates);
+                    binding_info.recycle_frame_updates(updates);
                     binding_info.move_back(a.atom, prober);
                 }
                 [a, b] => {
@@ -1838,7 +1840,7 @@ impl<'a, 'state, 'exec> JoinState<'a, 'state, 'exec> {
                             ((&b_prober, b), (&a_prober, a))
                         };
 
-                    let mut updates = FrameUpdates::with_capacity(cmp::min(chunk_size, cur_size));
+                    let mut updates = binding_info.take_frame_updates();
                     if let (Some(smaller_keys), Some(larger_keys)) =
                         (smaller.sorted_scalar_probe(), larger.sorted_scalar_probe())
                     {
@@ -1948,6 +1950,7 @@ impl<'a, 'state, 'exec> JoinState<'a, 'state, 'exec> {
                         });
                     }
                     drain_updates!(updates, false);
+                    binding_info.recycle_frame_updates(updates);
 
                     binding_info.move_back(a.atom, a_prober);
                     binding_info.move_back(b.atom, b_prober);
@@ -1988,8 +1991,7 @@ impl<'a, 'state, 'exec> JoinState<'a, 'state, 'exec> {
 
                     if smallest_size != 0 {
                         // Smallest leads the scan
-                        let mut updates =
-                            FrameUpdates::with_capacity(cmp::min(chunk_size, cur_size));
+                        let mut updates = binding_info.take_frame_updates();
                         for_each_leader!(probers[smallest], |key, sub| {
                             updates.push_binding(*var, key[0]);
                             for (i, scan) in rest.iter().enumerate() {
@@ -2011,6 +2013,7 @@ impl<'a, 'state, 'exec> JoinState<'a, 'state, 'exec> {
                             }
                         });
                         drain_updates!(updates);
+                        binding_info.recycle_frame_updates(updates);
                     }
                     for (spec, prober) in rest.iter().zip(probers.into_iter()) {
                         binding_info.move_back(spec.atom, prober);
@@ -2068,7 +2071,7 @@ impl<'a, 'state, 'exec> JoinState<'a, 'state, 'exec> {
                     let (mut offset, mut scan_remaining) =
                         cover_scan_bounds(top_partition, cover_subset.size());
                     let mut buffer = TaggedRowBuffer::new(bind.len());
-                    let mut updates = FrameUpdates::with_capacity(cmp::min(chunk_size, cur_size));
+                    let mut updates = binding_info.take_frame_updates();
                     while scan_remaining != 0 {
                         buffer.clear();
                         let table = &self.db.tables[atoms[cover_atom].table].table;
@@ -2106,6 +2109,7 @@ impl<'a, 'state, 'exec> JoinState<'a, 'state, 'exec> {
                         }
                     }
                     drain_updates!(updates);
+                    binding_info.recycle_frame_updates(updates);
                     // Restore the subsets we swapped out.
                     binding_info.move_back_node(cover_atom, cover_node);
                 }
@@ -2162,7 +2166,7 @@ impl<'a, 'state, 'exec> JoinState<'a, 'state, 'exec> {
                 let (mut scan_offset, mut scan_remaining) =
                     cover_scan_bounds(top_partition, cover_subset.size());
                 let mut buffer = TaggedRowBuffer::new(bind.len());
-                let mut updates = FrameUpdates::with_capacity(cmp::min(chunk_size, cur_size));
+                let mut updates = binding_info.take_frame_updates();
                 while scan_remaining != 0 {
                     buffer.clear();
                     let table = &self.db.tables[atoms[cover_atom].table].table;
@@ -2221,6 +2225,7 @@ impl<'a, 'state, 'exec> JoinState<'a, 'state, 'exec> {
                 // cover is binding a superset of the primary key for the
                 // table).
                 drain_updates!(updates);
+                binding_info.recycle_frame_updates(updates);
                 // Restore the subsets we swapped out.
                 binding_info.move_back_node(cover_atom, cover_node);
                 for (_, atom, prober) in index_probers {
@@ -2283,11 +2288,8 @@ impl<'a, 'state, 'exec> JoinState<'a, 'state, 'exec> {
                             }
                         }
                         MatScanMode::Value(index_vars) => {
-                            let keys: Vec<Value> = index_vars
-                                .iter()
-                                .map(|var| binding_info.bindings[*var])
-                                .collect();
-                            if let Some(group) = cover_mat.get(&keys) {
+                            binding_info.fill_mat_key(index_vars);
+                            if let Some(group) = cover_mat.get(&binding_info.mat_key_scratch) {
                                 for vals in group.iter() {
                                     debug_assert!(vals.len() == bind.len());
                                     row_scratch.clear();
@@ -2316,6 +2318,43 @@ impl<'a, 'state, 'exec> JoinState<'a, 'state, 'exec> {
                 bind,
                 to_intersect,
             } => {
+                match mode {
+                    MatScanMode::Lookup(index_vars) => {
+                        debug_assert_eq!(to_intersect.len(), 0);
+                        debug_assert_eq!(bind.len(), 0);
+                        binding_info.fill_mat_key(index_vars);
+                        if binding_info.materializations[*cover]
+                            .get(&binding_info.mat_key_scratch)
+                            .is_some_and(|group| group.len() > 0)
+                        {
+                            advance_leaf!();
+                        }
+                        return;
+                    }
+                    MatScanMode::Value(index_vars) => {
+                        binding_info.fill_mat_key(index_vars);
+                        let Some(group) = binding_info.materializations[*cover]
+                            .get(&binding_info.mat_key_scratch)
+                            .filter(|g| g.len() > 0)
+                        else {
+                            return;
+                        };
+                        if to_intersect.is_empty() && group.len() == 1 {
+                            let vals = group.iter().next().unwrap();
+                            debug_assert!(vals.len() == bind.len());
+                            for (col, var) in bind.iter() {
+                                binding_info.bindings.insert(*var, vals[col.index()]);
+                            }
+                            advance_leaf!();
+                            return;
+                        }
+                    }
+                    MatScanMode::Full | MatScanMode::KeyOnly => {
+                        if binding_info.materializations[*cover].is_empty() {
+                            return;
+                        }
+                    }
+                }
                 let keep_for_tail =
                     materialization_is_live_in_tail(&stages.instrs, instr_order, cur + 1, *cover);
                 let restore_materialization = !keep_for_tail;
@@ -2325,8 +2364,7 @@ impl<'a, 'state, 'exec> JoinState<'a, 'state, 'exec> {
                     binding_info.materializations.unwrap_val(*cover)
                 };
                 (|| {
-                    let mut updates: FrameUpdates<'rows, 'exec> =
-                        FrameUpdates::with_capacity(cmp::min(chunk_size, cur_size));
+                    let mut updates = binding_info.take_frame_updates();
                     let probers: SmallVec<[Prober<'_, 'rows, 'exec>; 4]> = to_intersect
                         .iter()
                         .zip(prepared_indexes)
@@ -2356,7 +2394,7 @@ impl<'a, 'state, 'exec> JoinState<'a, 'state, 'exec> {
                             .iter()
                             .all(|(prior, _)| prior.to_index.atom != spec.to_index.atom)
                     }));
-                    let mut key = Vec::with_capacity(4);
+                    let mut key: SmallVec<[Value; 8]> = SmallVec::new();
                     let mut prune_probers = |updates: &mut FrameUpdates<'rows, 'exec>,
                                              mat_key: Option<&[Value]>,
                                              mat_non_key: Option<&[Value]>|
@@ -2439,43 +2477,29 @@ impl<'a, 'state, 'exec> JoinState<'a, 'state, 'exec> {
                                 }
                             }
                         }
-                        MatScanMode::Value(index_vars) | MatScanMode::Lookup(index_vars) => {
-                            let keys = index_vars
-                                .iter()
-                                .map(|var| binding_info.bindings[*var])
-                                .collect::<Vec<Value>>();
-                            // lookup keys
-                            if let Some(group) = cover_mat.get(&keys) {
-                                if matches!(mode, MatScanMode::Lookup(_)) {
-                                    debug_assert_eq!(to_intersect.len(), 0);
-                                    debug_assert_eq!(bind.len(), 0);
-                                    if group.len() > 0 {
-                                        updates.finish_frame();
+                        MatScanMode::Value(_) => {
+                            if let Some(group) = cover_mat.get(&binding_info.mat_key_scratch) {
+                                for vals in group.iter() {
+                                    debug_assert!(vals.len() == bind.len()); // TODO: not true for non-full query
+                                    for (col, var) in bind.iter() {
+                                        updates.push_binding(*var, vals[col.index()]);
                                     }
-                                    drain_updates!(updates);
-                                } else {
-                                    // enumerate non-keys
-                                    // for vals in group.value().iter() {
-                                    for vals in group.iter() {
-                                        debug_assert!(vals.len() == bind.len()); // TODO: not true for non-full query
-                                        for (col, var) in bind.iter() {
-                                            updates.push_binding(*var, vals[col.index()]);
-                                        }
-                                        if prune_probers(&mut updates, None, Some(vals)) {
-                                            updates.finish_frame();
-                                        } else {
-                                            updates.rollback();
-                                        }
-                                        if updates.frames() >= chunk_size {
-                                            drain_updates!(updates);
-                                        }
+                                    if prune_probers(&mut updates, None, Some(vals)) {
+                                        updates.finish_frame();
+                                    } else {
+                                        updates.rollback();
+                                    }
+                                    if updates.frames() >= chunk_size {
+                                        drain_updates!(updates);
                                     }
                                 }
                             }
                         }
+                        MatScanMode::Lookup(_) => unreachable!("handled above"),
                     }
 
                     drain_updates!(updates);
+                    binding_info.recycle_frame_updates(updates);
                     for (spec, prober) in to_intersect.iter().zip(probers) {
                         binding_info.move_back(spec.0.to_index.atom, prober);
                     }
