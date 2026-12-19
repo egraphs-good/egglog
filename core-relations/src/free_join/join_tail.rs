@@ -253,6 +253,10 @@ pub(super) struct BindingInfo<'rows, 'exec> {
     pub(super) binding_sets: BindingSet,
     pub(super) subsets: DenseIdMap<AtomId, AtomRows<'rows, 'exec>>,
     pub(super) materializations: DenseIdMap<MatId, Arc<IndexMap<Vec<Value>, RowBuffer>>>,
+    /// Worker-local free list of frame update buffers reused across recursive join depths.
+    frame_updates_pool: Vec<FrameUpdates<'rows, 'exec>>,
+    /// Worker-local key scratch for materialized table probes (never live across recursion).
+    pub(super) mat_key_scratch: Vec<Value>,
 }
 
 impl<'rows, 'exec> BindingInfo<'rows, 'exec>
@@ -301,6 +305,32 @@ where
             binding_sets: self.binding_sets.clone(),
             subsets,
             materializations,
+            frame_updates_pool: Vec::new(),
+            mat_key_scratch: Vec::new(),
+        }
+    }
+
+    /// Populate the reusable key scratch buffer for a materialized lookup.
+    #[inline]
+    pub(super) fn fill_mat_key(&mut self, vars: &[Variable]) {
+        self.mat_key_scratch.clear();
+        self.mat_key_scratch
+            .extend(vars.iter().map(|var| self.bindings[*var]));
+    }
+
+    /// Take a reusable frame-update buffer for one recursive join stage.
+    #[inline]
+    pub(super) fn take_frame_updates(&mut self) -> FrameUpdates<'rows, 'exec> {
+        self.frame_updates_pool.pop().unwrap_or_default()
+    }
+
+    /// Clear and return a frame-update buffer to this branch's pool when it
+    /// owns heap capacity.
+    #[inline]
+    pub(super) fn recycle_frame_updates(&mut self, mut updates: FrameUpdates<'rows, 'exec>) {
+        updates.clear();
+        if updates.has_capacity() {
+            self.frame_updates_pool.push(updates);
         }
     }
 
@@ -657,4 +687,22 @@ impl<'rows, 'exec> LocalState<'rows, 'exec> {
             updates: &mut self.updates,
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn frame_updates_pool_reuses_buffers_and_stays_branch_local() {
+    use crate::numeric_id::NumericId;
+    let mut bi = BindingInfo::default();
+    let mut u = bi.take_frame_updates();
+    u.push_binding(Variable::from_usize(0), Value::from_usize(1));
+    bi.recycle_frame_updates(u);
+    assert_eq!(bi.frame_updates_pool.len(), 1);
+    assert!(
+        bi.clone_for_join_tail(&[], &InstrOrder::new(), 0)
+            .frame_updates_pool
+            .is_empty()
+    );
+    let reused = bi.take_frame_updates();
+    assert!(reused.has_capacity() && reused.frames() == 0);
 }
