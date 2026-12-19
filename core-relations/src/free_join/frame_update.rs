@@ -124,10 +124,6 @@ impl<'rows, 'exec> FrameUpdates<'rows, 'exec> {
         self.frames = 0;
         self.last_start = 0;
         self.last_subset_start = 0;
-        if self.updates.is_empty() {
-            debug_assert!(self.subsets.is_empty());
-            return;
-        }
         {
             let mut subsets = self.subsets.drain(..);
             for update in self.updates.drain(..) {

@@ -2318,7 +2318,12 @@ impl<'a, 'state, 'exec> JoinState<'a, 'state, 'exec> {
                 bind,
                 to_intersect,
             } => {
-                match mode {
+                enum FusedMatWork {
+                    Full,
+                    KeyOnly,
+                    Value(usize),
+                }
+                let work = match mode {
                     MatScanMode::Lookup(index_vars) => {
                         debug_assert_eq!(to_intersect.len(), 0);
                         debug_assert_eq!(bind.len(), 0);
@@ -2333,9 +2338,9 @@ impl<'a, 'state, 'exec> JoinState<'a, 'state, 'exec> {
                     }
                     MatScanMode::Value(index_vars) => {
                         binding_info.fill_mat_key(index_vars);
-                        let Some(group) = binding_info.materializations[*cover]
-                            .get(&binding_info.mat_key_scratch)
-                            .filter(|g| g.len() > 0)
+                        let Some((group_idx, _, group)) = binding_info.materializations[*cover]
+                            .get_full(&binding_info.mat_key_scratch)
+                            .filter(|(_, _, g)| g.len() > 0)
                         else {
                             return;
                         };
@@ -2348,13 +2353,21 @@ impl<'a, 'state, 'exec> JoinState<'a, 'state, 'exec> {
                             advance_leaf!();
                             return;
                         }
+                        FusedMatWork::Value(group_idx)
                     }
-                    MatScanMode::Full | MatScanMode::KeyOnly => {
+                    MatScanMode::Full => {
                         if binding_info.materializations[*cover].is_empty() {
                             return;
                         }
+                        FusedMatWork::Full
                     }
-                }
+                    MatScanMode::KeyOnly => {
+                        if binding_info.materializations[*cover].is_empty() {
+                            return;
+                        }
+                        FusedMatWork::KeyOnly
+                    }
+                };
                 let keep_for_tail =
                     materialization_is_live_in_tail(&stages.instrs, instr_order, cur + 1, *cover);
                 let restore_materialization = !keep_for_tail;
@@ -2423,14 +2436,14 @@ impl<'a, 'state, 'exec> JoinState<'a, 'state, 'exec> {
                         true
                     };
 
-                    match mode {
-                        MatScanMode::Full | MatScanMode::KeyOnly => {
+                    match work {
+                        FusedMatWork::Full | FusedMatWork::KeyOnly => {
                             // enumerate keys
                             for group in cover_mat.iter() {
                                 let group_key = group.0;
                                 let group_val = group.1;
                                 let group_key_len = group_key.len();
-                                if mode == &MatScanMode::Full {
+                                if matches!(work, FusedMatWork::Full) {
                                     // enumerate non-keys
                                     for non_keys in group_val.iter() {
                                         for (col, var) in bind.iter() {
@@ -2461,7 +2474,7 @@ impl<'a, 'state, 'exec> JoinState<'a, 'state, 'exec> {
                                             drain_updates!(updates);
                                         }
                                     }
-                                } else if mode == &MatScanMode::KeyOnly {
+                                } else {
                                     for (col, var) in bind.iter() {
                                         debug_assert!(col.index() < group_key_len);
                                         updates.push_binding(*var, group_key[col.index()]);
@@ -2477,25 +2490,25 @@ impl<'a, 'state, 'exec> JoinState<'a, 'state, 'exec> {
                                 }
                             }
                         }
-                        MatScanMode::Value(_) => {
-                            if let Some(group) = cover_mat.get(&binding_info.mat_key_scratch) {
-                                for vals in group.iter() {
-                                    debug_assert!(vals.len() == bind.len()); // TODO: not true for non-full query
-                                    for (col, var) in bind.iter() {
-                                        updates.push_binding(*var, vals[col.index()]);
-                                    }
-                                    if prune_probers(&mut updates, None, Some(vals)) {
-                                        updates.finish_frame();
-                                    } else {
-                                        updates.rollback();
-                                    }
-                                    if updates.frames() >= chunk_size {
-                                        drain_updates!(updates);
-                                    }
+                        FusedMatWork::Value(group_idx) => {
+                            let (_, group) = cover_mat
+                                .get_index(group_idx)
+                                .expect("validated group index");
+                            for vals in group.iter() {
+                                debug_assert!(vals.len() == bind.len()); // TODO: not true for non-full query
+                                for (col, var) in bind.iter() {
+                                    updates.push_binding(*var, vals[col.index()]);
+                                }
+                                if prune_probers(&mut updates, None, Some(vals)) {
+                                    updates.finish_frame();
+                                } else {
+                                    updates.rollback();
+                                }
+                                if updates.frames() >= chunk_size {
+                                    drain_updates!(updates);
                                 }
                             }
                         }
-                        MatScanMode::Lookup(_) => unreachable!("handled above"),
                     }
 
                     drain_updates!(updates);
