@@ -415,3 +415,22 @@ fn initial_atom_clones_headers_and_cached_plan_share_processed_rows() {
         .unwrap();
     assert!(Arc::ptr_eq(&processed, sparse(cached_header)));
 }
+
+#[test]
+#[should_panic(expected = "without being bound by the query or a prior action")]
+fn unbound_action_variable_panics_at_plan_build() {
+    let mut db = Database::default();
+    let table = add_table(&mut db, 2);
+    let output = output_table(&mut db, 1);
+    let mut builder = db.new_rule_set();
+    let mut query = builder.new_rule();
+    let x = query.new_var();
+    let unbound = query.new_var();
+    let ts = query.new_var();
+    query
+        .add_atom(table, &[x.into(), v(1).into(), ts.into()], &[])
+        .unwrap();
+    let mut rule = query.build();
+    rule.insert(output, &[unbound.into()]).unwrap();
+    let _ = rule.build();
+}

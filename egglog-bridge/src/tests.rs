@@ -1672,6 +1672,266 @@ fn panic_functions_trigger_early_stop() {
     assert_eq!(channel.lock().unwrap().as_deref(), Some("lazy panic"));
 }
 
+#[test]
+fn query_prim_schedules_out_of_order_and_chained_bindings() {
+    let mut egraph = EGraph::default();
+    let int_base = egraph.base_values_mut().register_type::<i64>();
+    let f_table = egraph.add_table(FunctionConfig {
+        schema: vec![ColumnTy::Base(int_base), ColumnTy::Id],
+        default: DefaultVal::FreshId,
+        merge: MergeFn::UnionId,
+        name: "f".into(),
+        can_subsume: false,
+    });
+    let g_table = egraph.add_table(FunctionConfig {
+        schema: vec![ColumnTy::Base(int_base), ColumnTy::Id],
+        default: DefaultVal::FreshId,
+        merge: MergeFn::UnionId,
+        name: "g".into(),
+        can_subsume: false,
+    });
+
+    let add = egraph.register_external_func(Box::new(core_relations::make_external_func(
+        |state, vals| -> Option<Value> {
+            let [a, b] = vals else { return None };
+            let res = state.base_values().unwrap::<i64>(*a) + state.base_values().unwrap::<i64>(*b);
+            Some(state.base_values().get(res))
+        },
+    )));
+    let mul = egraph.register_external_func(Box::new(core_relations::make_external_func(
+        |state, vals| -> Option<Value> {
+            let [a, b] = vals else { return None };
+            let res = state.base_values().unwrap::<i64>(*a) * state.base_values().unwrap::<i64>(*b);
+            Some(state.base_values().get(res))
+        },
+    )));
+
+    let c1 = egraph.base_value_constant(1i64);
+    let c2 = egraph.base_value_constant(2i64);
+    let c3 = egraph.base_value_constant(3i64);
+    let c5 = egraph.base_value_constant(5i64);
+    let c11 = egraph.base_value_constant(11i64);
+    let c12 = egraph.base_value_constant(12i64);
+    let c18 = egraph.base_value_constant(18i64);
+    let c26 = egraph.base_value_constant(26i64);
+
+    let seed = {
+        let mut rb = egraph.new_rule("seed", true);
+        rb.lookup(f_table, &[c11], String::new);
+        rb.lookup(f_table, &[c12], String::new);
+        rb.lookup(f_table, &[c18], String::new);
+        rb.lookup(f_table, &[c26], String::new);
+        rb.build()
+    };
+
+    // Out-of-order: (+ k 1) = val appears before (* 5 2) = k.
+    let issue_865_rule = {
+        let mut rb = egraph.new_rule("issue_865", true);
+        let val = rb.new_var_named(ColumnTy::Base(int_base), "val");
+        let id = rb.new_var_named(ColumnTy::Id, "id");
+        let k = rb.new_var_named(ColumnTy::Base(int_base), "k");
+        rb.query_table(f_table, &[val.clone(), id.clone()], Some(false))
+            .unwrap();
+        rb.query_prim(
+            add,
+            &[k.clone(), c1.clone(), val.clone()],
+            ColumnTy::Base(int_base),
+        )
+        .unwrap();
+        rb.query_prim(
+            mul,
+            &[c5.clone(), c2.clone(), k.clone()],
+            ColumnTy::Base(int_base),
+        )
+        .unwrap();
+        rb.set(g_table, &[k, id]);
+        rb.build()
+    };
+
+    // Chained + duplicate input: (+ k k) = val, k = (+ m 3), m = (* n 2), n = (+ 2 3)
+    // -> n = 5, m = 10, k = 13, val = 26.
+    let chained_rule = {
+        let mut rb = egraph.new_rule("chained", false);
+        let val = rb.new_var_named(ColumnTy::Base(int_base), "val");
+        let id = rb.new_var_named(ColumnTy::Id, "id");
+        let k = rb.new_var_named(ColumnTy::Base(int_base), "k");
+        let m = rb.new_var_named(ColumnTy::Base(int_base), "m");
+        let n = rb.new_var_named(ColumnTy::Base(int_base), "n");
+        rb.query_table(f_table, &[val.clone(), id.clone()], Some(false))
+            .unwrap();
+        rb.query_prim(add, &[k.clone(), k.clone(), val], ColumnTy::Base(int_base))
+            .unwrap();
+        rb.query_prim(
+            add,
+            &[m.clone(), c3.clone(), k.clone()],
+            ColumnTy::Base(int_base),
+        )
+        .unwrap();
+        rb.query_prim(mul, &[n.clone(), c2.clone(), m], ColumnTy::Base(int_base))
+            .unwrap();
+        rb.query_prim(add, &[c2.clone(), c3.clone(), n], ColumnTy::Base(int_base))
+            .unwrap();
+        rb.set(g_table, &[k, id]);
+        rb.build()
+    };
+
+    // Multi-arg diamond: (+ x y) = val, x = (* z 2), y = (+ z 3), z = (+ 2 3)
+    // -> z = 5, x = 10, y = 8, val = 18.
+    let diamond_rule = {
+        let mut rb = egraph.new_rule("diamond", true);
+        let val = rb.new_var_named(ColumnTy::Base(int_base), "val");
+        let id = rb.new_var_named(ColumnTy::Id, "id");
+        let x = rb.new_var_named(ColumnTy::Base(int_base), "x");
+        let y = rb.new_var_named(ColumnTy::Base(int_base), "y");
+        let z = rb.new_var_named(ColumnTy::Base(int_base), "z");
+        rb.query_table(f_table, &[val.clone(), id.clone()], Some(false))
+            .unwrap();
+        rb.query_prim(add, &[x.clone(), y.clone(), val], ColumnTy::Base(int_base))
+            .unwrap();
+        rb.query_prim(mul, &[z.clone(), c2.clone(), x], ColumnTy::Base(int_base))
+            .unwrap();
+        rb.query_prim(
+            add,
+            &[z.clone(), c3.clone(), y.clone()],
+            ColumnTy::Base(int_base),
+        )
+        .unwrap();
+        rb.query_prim(add, &[c2, c3, z], ColumnTy::Base(int_base))
+            .unwrap();
+        rb.set(g_table, &[y, id]);
+        rb.build()
+    };
+
+    egraph.run_rules(&[seed], None).unwrap();
+    egraph
+        .run_rules(&[issue_865_rule, chained_rule, diamond_rule], None)
+        .unwrap();
+
+    let mut g_vals = Vec::new();
+    egraph.for_each(g_table, |row| {
+        g_vals.push(egraph.base_values().unwrap::<i64>(row.vals[0]));
+    });
+    g_vals.sort();
+    assert_eq!(g_vals, vec![8, 10, 13]);
+}
+
+#[test]
+fn query_prim_zero_arg_and_shared_output_without_table_atoms() {
+    let mut egraph = EGraph::default();
+    let int_base = egraph.base_values_mut().register_type::<i64>();
+    let out_table = egraph.add_table(FunctionConfig {
+        schema: vec![ColumnTy::Base(int_base), ColumnTy::Id],
+        default: DefaultVal::FreshId,
+        merge: MergeFn::UnionId,
+        name: "out".into(),
+        can_subsume: false,
+    });
+
+    let const_ten = egraph.register_external_func(Box::new(core_relations::make_external_func(
+        |state, vals| -> Option<Value> {
+            assert!(vals.is_empty());
+            Some(state.base_values().get(10i64))
+        },
+    )));
+    let add = egraph.register_external_func(Box::new(core_relations::make_external_func(
+        |state, vals| -> Option<Value> {
+            let [a, b] = vals else { return None };
+            let res = state.base_values().unwrap::<i64>(*a) + state.base_values().unwrap::<i64>(*b);
+            Some(state.base_values().get(res))
+        },
+    )));
+    let c0 = egraph.base_value_constant(0i64);
+    let c1 = egraph.base_value_constant(1i64);
+
+    // Zero table atoms, out-of-order: y = (+ x 1), self-check (+ x 0) = x, x = (const_ten).
+    let rule = {
+        let mut rb = egraph.new_rule("zero_table_prims", true);
+        let x = rb.new_var_named(ColumnTy::Base(int_base), "x");
+        let y = rb.new_var_named(ColumnTy::Base(int_base), "y");
+        rb.query_prim(add, &[x.clone(), c1, y.clone()], ColumnTy::Base(int_base))
+            .unwrap();
+        rb.query_prim(add, &[x.clone(), c0, x.clone()], ColumnTy::Base(int_base))
+            .unwrap();
+        rb.query_prim(const_ten, &[x], ColumnTy::Base(int_base))
+            .unwrap();
+        rb.lookup(out_table, &[y], String::new);
+        rb.build()
+    };
+
+    egraph.run_rules(&[rule], None).unwrap();
+
+    let mut out_vals = Vec::new();
+    egraph.for_each(out_table, |row| {
+        out_vals.push(egraph.base_values().unwrap::<i64>(row.vals[0]));
+    });
+    assert_eq!(out_vals, vec![11]);
+}
+
+#[test]
+fn query_prim_rejects_cyclic_ungrounded_and_empty_entries() {
+    let mut egraph = EGraph::default();
+    let int_base = egraph.base_values_mut().register_type::<i64>();
+    let inc = egraph.register_external_func(Box::new(core_relations::make_external_func(
+        |state, vals| -> Option<Value> {
+            let [a] = vals else { return None };
+            let res = state.base_values().unwrap::<i64>(*a) + 1;
+            Some(state.base_values().get(res))
+        },
+    )));
+
+    // Empty entries must fail immediately.
+    {
+        let mut rb = egraph.new_rule("empty_prim", true);
+        assert!(rb.query_prim(inc, &[], ColumnTy::Base(int_base)).is_err());
+    }
+
+    // Ungrounded input variable with no producer.
+    let ungrounded = {
+        let mut rb = egraph.new_rule("ungrounded", true);
+        let u = rb.new_var_named(ColumnTy::Base(int_base), "u");
+        let v = rb.new_var_named(ColumnTy::Base(int_base), "v");
+        rb.query_prim(inc, &[u, v], ColumnTy::Base(int_base))
+            .unwrap();
+        rb.build()
+    };
+    let err = egraph.run_rules(&[ungrounded], None).unwrap_err();
+    assert!(
+        err.to_string().contains("ungrounded or cyclic"),
+        "unexpected error: {err}"
+    );
+
+    // Self-referential cycle: inc(x) = x.
+    let self_cycle = {
+        let mut rb = egraph.new_rule("self_cycle", true);
+        let x = rb.new_var_named(ColumnTy::Base(int_base), "x");
+        rb.query_prim(inc, &[x.clone(), x], ColumnTy::Base(int_base))
+            .unwrap();
+        rb.build()
+    };
+    let err = egraph.run_rules(&[self_cycle], None).unwrap_err();
+    assert!(
+        err.to_string().contains("ungrounded or cyclic"),
+        "unexpected error: {err}"
+    );
+
+    // Mutual cycle: inc(y) = x, inc(x) = y.
+    let mutual_cycle = {
+        let mut rb = egraph.new_rule("mutual_cycle", true);
+        let x = rb.new_var_named(ColumnTy::Base(int_base), "x");
+        let y = rb.new_var_named(ColumnTy::Base(int_base), "y");
+        rb.query_prim(inc, &[y.clone(), x.clone()], ColumnTy::Base(int_base))
+            .unwrap();
+        rb.query_prim(inc, &[x, y], ColumnTy::Base(int_base))
+            .unwrap();
+        rb.build()
+    };
+    let err = egraph.run_rules(&[mutual_cycle], None).unwrap_err();
+    assert!(
+        err.to_string().contains("ungrounded or cyclic"),
+        "unexpected error: {err}"
+    );
+}
+
 const _: () = {
     const fn assert_send<T: Send>() {}
     assert_send::<EGraph>()
