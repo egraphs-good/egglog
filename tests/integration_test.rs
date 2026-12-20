@@ -2067,3 +2067,23 @@ fn clear_function_unknown_function_errors() {
         other => panic!("expected UnboundFunction, got {other:?}"),
     }
 }
+
+/// Merging equal values skips a merge function that is a call, but a call
+/// nested inside the merge expression must still be evaluated.
+#[test]
+fn merge_evaluates_nested_call_when_values_are_equal() {
+    let mut egraph = EGraph::default();
+    egraph
+        .parse_and_run_program(
+            None,
+            "
+            (function Sum (i64 i64) i64 :merge new)
+            (set (Sum 5 5) 1)
+            (function F (i64) i64 :merge (min old (Sum old new)))
+            (set (F 0) 5)
+            (set (F 0) 5)
+            (check (= (F 0) 1))
+            ",
+        )
+        .unwrap();
+}
