@@ -51,16 +51,10 @@ pub(super) struct FrameUpdates<'rows, 'exec> {
 }
 
 impl<'rows, 'exec> FrameUpdates<'rows, 'exec> {
-    pub(super) fn with_capacity(capacity: usize) -> FrameUpdates<'rows, 'exec> {
-        FrameUpdates {
-            // A two-prober frame commonly contains one binding, two atom
-            // refinements, and the end marker.
-            updates: Vec::with_capacity(capacity.saturating_mul(4)),
-            subsets: Vec::with_capacity(capacity.saturating_mul(2)),
-            frames: 0,
-            last_start: 0,
-            last_subset_start: 0,
-        }
+    /// Whether this buffer holds reusable capacity.
+    #[inline]
+    pub(super) fn has_capacity(&self) -> bool {
+        self.updates.capacity() > 0 || self.subsets.capacity() > 0
     }
 
     /// Bind `var` to `val` in the current frame.
