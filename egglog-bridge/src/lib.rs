@@ -1286,7 +1286,13 @@ impl MergeFn {
             let ret_val = {
                 let cur = cur[schema_math.ret_val_col()];
                 let new = new[schema_math.ret_val_col()];
-                let out = resolved.run(state, cur, new, timestamp);
+                // see github.com/egraphs-good/egglog/pull/287. Only sound for the whole
+                // merge expression: a call nested inside it does not evaluate to `cur`.
+                let out = if cur == new && matches!(resolved, ResolvedMergeFn::Function { .. }) {
+                    cur
+                } else {
+                    resolved.run(state, cur, new, timestamp)
+                };
                 changed |= cur != out;
                 out
             };
@@ -1434,11 +1440,6 @@ impl ResolvedMergeFn {
                 }
             }
             ResolvedMergeFn::Function { func, args, panic } => {
-                // see github.com/egraphs-good/egglog/pull/287
-                if cur == new {
-                    return cur;
-                }
-
                 let args = args
                     .iter()
                     .map(|arg| arg.run(state, cur, new, ts))
