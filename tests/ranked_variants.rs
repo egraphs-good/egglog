@@ -169,3 +169,34 @@ fn term_encoding_has_an_explicit_boundary() {
     let err = g.extract_ranked_variants(vec![root], 2).unwrap_err();
     assert!(matches!(err, Error::ExtractError(s) if s.contains("term/proof")));
 }
+
+#[test]
+fn saturation_preserves_rank_order_when_only_the_first_score_fits() {
+    let mut g = EGraph::default();
+    // The first pair costs MAX - 1. Advancing either child reaches MAX,
+    // and advancing both must neither wrap nor change the tie order.
+    let high = i64::MAX;
+    let low = high - 1;
+    g.parse_and_run_program(
+        None,
+        &format!(
+            "(datatype E (A :cost {low}) (B :cost {high}) (Pair E E :cost 2))
+         (union (A) (B))"
+        ),
+    )
+    .unwrap();
+    let root = eval(&mut g, "(Pair (A) (A))");
+    let got = g.extract_ranked_variants(vec![root], 4).unwrap();
+    let max = u64::MAX;
+    let expected = [
+        (max - 1, "(Pair (A) (A))"),
+        (max, "(Pair (A) (B))"),
+        (max, "(Pair (B) (A))"),
+        (max, "(Pair (B) (B))"),
+    ];
+    assert_eq!(got.variants[0].len(), expected.len());
+    for (answer, (cost, term)) in got.variants[0].iter().zip(expected) {
+        assert_eq!(answer.cost, cost);
+        assert_eq!(got.termdag.to_string(answer.term), term);
+    }
+}

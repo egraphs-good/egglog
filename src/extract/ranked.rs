@@ -161,19 +161,13 @@ fn rank_class(
         .iter()
         .map(|r| r.children.iter().map(|key| &answers[key]).collect())
         .collect();
-    let score = |row: usize, ranks: &[usize]| {
-        children[row]
-            .iter()
-            .zip(ranks)
-            .fold(rows[row].cost, |cost, (list, &rank)| {
-                cost.saturating_add(list[rank].cost)
-            })
-    };
     let mut heap = BinaryHeap::new();
     for (i, lists) in children.iter().enumerate() {
-        if lists.iter().all(|list| !list.is_empty()) {
-            let ranks = vec![0; lists.len()];
-            heap.push(Reverse((score(i, &ranks), i, ranks)));
+        let seed = lists.iter().try_fold(rows[i].cost, |cost, list| {
+            Some(cost.saturating_add(list.first()?.cost))
+        });
+        if let Some(cost) = seed {
+            heap.push(Reverse((cost, i, vec![0; lists.len()])));
         }
     }
     let mut seen = HashSet::default();
@@ -199,7 +193,10 @@ fn rank_class(
             if r + 1 < lists[d].len() {
                 let mut next = ranks.clone();
                 next[d] += 1;
-                heap.push(Reverse((score(i, &next), i, next)));
+                // Only this occurrence changes. Costs are sorted, so the
+                // increment is nonnegative even if the total already saturated.
+                let delta = lists[d][r + 1].cost - lists[d][r].cost;
+                heap.push(Reverse((cost.saturating_add(delta), i, next)));
             }
             if r != 0 {
                 break;

@@ -103,6 +103,30 @@ decreasing_by
 -- Saturating additive default cost, with equal cost broken by ranks.
 def sat (cap fixed child : Nat) := min cap (fixed + child)
 
+-- Adding a nonnegative increment commutes with folding the later siblings,
+-- even if the old score has already saturated.
+theorem add_delta (cap start delta : Nat) (post : List Nat) :
+    sat cap (post.foldl (sat cap) start) delta =
+      post.foldl (sat cap) (sat cap start delta) := by
+  induction post generalizing start with
+  | nil => rfl
+  | cons x xs ih =>
+    rw [List.foldl_cons, List.foldl_cons, ih]
+    congr 1
+    unfold sat
+    omega
+
+-- A heap edge increases one rank. Sorted child costs justify the unsigned
+-- subtraction. This identity is for additive tree cost, not shared DAG cost.
+theorem replace_child (cap head old new : Nat) (h : old ≤ new) (pre post : List Nat) :
+    sat cap ((pre ++ old :: post).foldl (sat cap) head) (new - old) =
+      (pre ++ new :: post).foldl (sat cap) head := by
+  simp only [List.foldl_append, List.foldl_cons]
+  rw [add_delta]
+  congr 1
+  unfold sat
+  omega
+
 inductive LexLt : List Nat → List Nat → Prop where
   | head : a < b → LexLt (a :: xs) (b :: ys)
   | tail : LexLt xs ys → LexLt (a :: xs) (a :: ys)
@@ -308,6 +332,7 @@ theorem leading_occurrences_preserved {D T : Type} (k : Nat) (tree : D → T)
 #print axioms prune_preserves_rank
 #print axioms outside_window_dominated
 #print axioms frontier_after_pop
+#print axioms replace_child
 #print axioms step_key
 #print axioms heap_min_global
 end RankedVariants
