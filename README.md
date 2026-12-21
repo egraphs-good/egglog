@@ -55,6 +55,19 @@ cargo run --release [-f fact-directory] [--to-json] [--to-dot] [--to-svg] [-j --
 * Set `RUST_LOG=INFO` to see more logging messages, as we use [env-logger](https://docs.rs/env_logger/latest/env_logger/) defaulting to `warn`.
 * The `-j` option specifies the number of threads to use for parallel execution. The default value is `1`, which runs everything in a single thread. Passing `0` will use the maximum inferred parallelism available on the current system.
 
+With `--extract-dag`, each `extract` prints one JSON object. For example,
+`(Pair (A) (A))` prints `{"nodes":[["app","A",[]],["app","Pair",[0,0]]],"roots":[1]}`.
+Children index earlier nodes. Variants share one table and keep their root order.
+Variables and strings use `["var",name]` and `["string",value]`; booleans use
+`["bool",value]` and unit uses `["unit"]`. Numeric payloads in `["int",text]`
+and `["float",text]` are strings to preserve large integers and non-finite floats.
+Other commands keep their usual output.
+
+A leaf followed by `d` pairs that each reuse the previous term twice needs
+`d + 1` nodes and `2d` child indices. Expanding it would print `2^d` leaves.
+The JSON writer visits each arena node once. Output bytes also depend on
+the lengths of names, literals and decimal indices.
+
 One can also use `egglog` as a Rust library by adding the following to your `Cargo.toml`:
 
 ```
