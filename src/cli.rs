@@ -424,9 +424,18 @@ where
     })
 }
 
+// Batch the small JSON writes for one extraction, never across REPL commands.
+fn write_term_dag(out: impl Write, dag: &TermDag, roots: &[TermId]) -> io::Result<()> {
+    let mut buf = io::BufWriter::new(out);
+    let result = write_dag_json(&mut buf, dag, roots).and_then(|()| buf.flush());
+    // Dropping a BufWriter after a failed flush can retry the failed write.
+    drop(buf.into_parts());
+    result
+}
+
 /// Write the extraction's arena in insertion order. Children already have
 /// indices when an application is interned, so readers can decode in one pass.
-fn write_term_dag(mut out: impl Write, dag: &TermDag, roots: &[TermId]) -> io::Result<()> {
+fn write_dag_json(mut out: impl Write, dag: &TermDag, roots: &[TermId]) -> io::Result<()> {
     write!(out, "{{\"nodes\":[")?;
     for id in 0..dag.size() {
         if id > 0 {
@@ -501,6 +510,24 @@ mod tests {
                 "roots": [2,1,2]
             })
         );
+    }
+
+    #[test]
+    fn extract_dag_does_not_retry_a_failed_record() {
+        struct FailOnce(bool);
+        impl Write for FailOnce {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                assert!(!self.0, "retried a failed write");
+                self.0 = true;
+                Err(io::ErrorKind::BrokenPipe.into())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let err = write_term_dag(FailOnce(false), &TermDag::default(), &[]).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
     }
 
     #[test]

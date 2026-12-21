@@ -63,6 +63,11 @@ Variables and strings use `["var",name]` and `["string",value]`; booleans use
 and `["float",text]` are strings to preserve large integers and non-finite floats.
 Other commands keep their usual output.
 
+A leaf followed by `d` pairs that each reuse the previous term twice needs
+`d + 1` nodes and `2d` child indices. Expanding it would print `2^d` leaves.
+The JSON writer visits each arena node once. Output bytes also depend on
+the lengths of names, literals and decimal indices.
+
 One can also use `egglog` as a Rust library by adding the following to your `Cargo.toml`:
 
 ```
