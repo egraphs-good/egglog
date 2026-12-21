@@ -26,8 +26,8 @@ Gating:
   * Every individual run has a 2-minute timeout. A run that exceeds it is
     killed and reported as "timeout".
   * A benchmark is skipped entirely if neither its standard run nor its proof
-    run reaches 50ms — too fast to measure reliably. Programs under
-    `tests/proofs/` require proofs, so only their proof run is considered.
+    run reaches 50ms — too fast to measure reliably. Programs in a `proofs/`
+    directory require proofs, so only their proof run is considered.
 
 Usage:
   nightly_bench.py [output_dir]      # default output_dir: <repo>/nightly/output
@@ -127,7 +127,7 @@ def discover_benchmarks() -> list[Path]:
 
 
 def requires_proofs(path: Path) -> bool:
-    """Programs under tests/proofs/ only make sense with proofs enabled."""
+    """Programs in a `proofs/` directory only make sense with proofs enabled."""
     return path.parent.name == "proofs"
 
 

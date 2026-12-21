@@ -21,8 +21,11 @@ nightly:
 	nightly/.venv/bin/pip install -q -r scripts/requirements.txt
 	nightly/.venv/bin/python scripts/nightly_bench.py
 
+# Every test, including the proof viewer's JavaScript tests (needs Node 18+),
+# which read the proof snapshots that `tests/proof_viewer.rs` checks.
 test: doctest
 	$(TEST_PROFILE_ENV) cargo insta test --test-runner nextest --release --workspace  --unreferenced reject
+	node --test proof-viewer/test/*.test.mjs
 
 coverage:
 	$(TEST_PROFILE_ENV) cargo llvm-cov nextest --release --workspace --lcov --output-path lcov.info
@@ -50,8 +53,8 @@ docs:
 	rm -rf "${WWW}"
 	mkdir -p ${WWW}/
 	cargo doc --no-deps --all-features --workspace
-	touch target/doc/.nojekyll # prevent github from trying to run jekyll
-	cp www/index.html ${WWW}/index.html
+	cp -R www/. "${WWW}/"
+	touch "${WWW}/.nojekyll" # prevent github from trying to run jekyll
 	cp -r target/doc ${WWW}/docs
 	test -f "${WWW}/docs/egglog/index.html"
 
@@ -60,7 +63,7 @@ graphs: $(patsubst %.egg,%.svg,$(filter-out $(wildcard tests/repro-*.egg),$(wild
 json: $(patsubst %.egg,%.json,$(filter-out $(wildcard tests/repro-*.egg),$(wildcard tests/*.egg)))
 
 %.svg: %.egg
-	cargo run --release -- --to-dot --to-svg  $^
+	cargo run --release -- --to-dot --to-svg --max-functions 40 --max-calls-per-function 40 $^
 
 %.json: %.egg
 	cargo run --release -- --to-json $^

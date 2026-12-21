@@ -47,7 +47,7 @@ use super::{
         MatchCounter, RetiredLocalStates, SubsetClonePlan, atom_tail_use, estimate_size,
         is_reorder_barrier, materialization_is_live_in_tail, select_next_stage,
     },
-    packed_cache::{OwnedAtomRows, TrieCache},
+    packed_cache::{FilteredRootCatalog, OwnedAtomRows, TrieCache, canonical_constraints},
     packed_trie::{ChildShape, TrieNode},
     plan::{JoinHeader, JoinStage, JoinStages, MatId, MatScanMode, MatSpec, Plan},
     prepared_index::{
@@ -618,14 +618,26 @@ impl<'a, 'state, 'exec> JoinState<'a, 'state, 'exec> {
     /// [`TrieCache::shared`]) are shared through the cache; the rest are built
     /// fresh per plan so the pool can recycle them.
     fn root_node(&self, table_id: TableId, headers: &[&JoinHeader]) -> Option<Arc<OwnedAtomRows>> {
+        let build = |shared| {
+            let subset = self.build_root_subset(table_id, headers)?;
+            let filtered_catalog = if !subset.is_dense() && subset.size() > SMALL_RESIDUAL {
+                self.filtered_root_catalog(table_id, headers).map(Box::new)
+            } else {
+                None
+            };
+            let mut root = if shared {
+                OwnedAtomRows::new_shared(subset)
+            } else {
+                OwnedAtomRows::new(subset)
+            };
+            root.filtered_catalog = filtered_catalog;
+            Some(Arc::new(root))
+        };
         // Fast path: when sharing is disabled this run (small database, or no
         // root reused across plans), skip the root-signature machinery entirely
-        // and build a fresh per-plan root — matching the pre-sharing behavior at
-        // no added cost.
+        // and build a fresh per-plan root.
         let Some(trie_cache) = self.trie_cache.as_ref() else {
-            return Some(Arc::new(OwnedAtomRows::new(
-                self.build_root_subset(table_id, headers)?,
-            )));
+            return build(false);
         };
         // The base identity is the union of all fast constraints on this atom.
         let mut fast: SmallVec<[Constraint; 2]> = SmallVec::new();
@@ -637,9 +649,7 @@ impl<'a, 'state, 'exec> JoinState<'a, 'state, 'exec> {
 
         if !trie_cache.shared.contains(&sig) {
             // Not reused across plans: build a fresh, unshared root.
-            return Some(Arc::new(OwnedAtomRows::new(
-                self.build_root_subset(table_id, headers)?,
-            )));
+            return build(false);
         }
 
         let header = trie_cache.header_id(&sig.1);
@@ -647,13 +657,12 @@ impl<'a, 'state, 'exec> JoinState<'a, 'state, 'exec> {
         if let Some(node) = trie_cache.roots.get(&key) {
             return (!node.subset.is_empty()).then(|| node.clone());
         }
-        let subset = self.build_root_subset(table_id, headers)?;
+        let root = build(true)?;
         let node = match trie_cache.roots.entry(key) {
             Entry::Occupied(o) => o.get().clone(),
             Entry::Vacant(v) => {
-                let node = Arc::new(OwnedAtomRows::new_shared(subset));
-                v.insert(node.clone());
-                node
+                v.insert(root.clone());
+                root
             }
         };
         (!node.subset.is_empty()).then_some(node)
@@ -673,6 +682,57 @@ impl<'a, 'state, 'exec> JoinState<'a, 'state, 'exec> {
             }
         }
         Some(subset)
+    }
+
+    /// Choose the persistent index, if any, that serves a sparse root.
+    ///
+    /// Fast predicates on ordinary columns, such as `subsumed = false`, select
+    /// a stable fraction of the table, so they form the catalog key and the
+    /// index is refreshed incrementally as the table grows. Bounds on the sort
+    /// column (the seminaive timestamp constraints) are never part of the key:
+    /// they change every round, so keying on them would build an index per
+    /// round that is never reused. They fold into one dense row range that
+    /// clips each probe result instead, so every round of a rule reuses the
+    /// same predicate index. Narrow ranges (at most half the table) skip the
+    /// catalog and stay on the dynamic path, as dense roots do.
+    fn filtered_root_catalog(
+        &self,
+        table_id: TableId,
+        headers: &[&JoinHeader],
+    ) -> Option<FilteredRootCatalog> {
+        let info = &self.db.tables[table_id];
+        let Subset::Dense(whole) = info.table.all() else {
+            return None;
+        };
+        let mut range = whole;
+        let mut constraints = SmallVec::<[Constraint; 2]>::new();
+        for constraint in headers.iter().flat_map(|h| h.constraints.iter()) {
+            if let Some(Subset::Dense(dense)) = info.table.fast_subset(constraint) {
+                range.start = range.start.max(dense.start);
+                range.end = range.end.min(dense.end).max(range.start);
+                continue;
+            }
+            let cacheable = match constraint {
+                Constraint::Eq { l_col, r_col } => columns_are_cacheable(info, &[*l_col, *r_col]),
+                Constraint::EqConst { col, .. }
+                | Constraint::LtConst { col, .. }
+                | Constraint::GtConst { col, .. }
+                | Constraint::LeConst { col, .. }
+                | Constraint::GeConst { col, .. } => columns_are_cacheable(info, &[*col]),
+            };
+            if !cacheable {
+                return None;
+            }
+            constraints.push(constraint.clone());
+        }
+        // Keep small timestamp deltas on the dynamic path, as for dense roots.
+        if constraints.is_empty() || range.size() <= whole.size() / 2 {
+            return None;
+        }
+        Some(FilteredRootCatalog {
+            constraints: canonical_constraints(&constraints),
+            intersect_outer: (range != whole).then_some(range),
+        })
     }
 
     /// Build a packed index for one column of `subset` after applying the slow
@@ -921,28 +981,32 @@ impl<'a, 'state, 'exec> JoinState<'a, 'state, 'exec> {
             };
         }
         let shared_child_shape = info.shared_child_shape();
-        // Only a dense root can use a table-wide catalog. Residual packed
+        // Dense roots use the whole-table catalog; sparse roots can use a
+        // catalog restricted to their fast predicates. Residual packed
         // cursors already select their continuation index, so do not repeat
         // whole-table metadata work for them (including tiny cached groups).
-        let catalog_intersection = match source.kind() {
-            AtomRowsKind::Owned(root) if constraints.is_empty() || !root.is_shared() => {
-                if let Subset::Dense(range) = &root.subset
-                    && columns_are_cacheable(info, &cols)
-                {
+        let catalog = match source.kind() {
+            AtomRowsKind::Owned(root)
+                if (constraints.is_empty() || !root.is_shared())
+                    && columns_are_cacheable(info, &cols) =>
+            {
+                if let Subset::Dense(range) = &root.subset {
                     let whole_table = info.table.all();
                     (whole_table.size() / 2 < source.size()).then(|| {
                         let needs_intersect = !(whole_table.is_dense()
                             && root.subset.bounds() == whole_table.bounds());
-                        needs_intersect.then_some(*range)
+                        (&[][..], needs_intersect.then_some(*range))
                     })
                 } else {
-                    None
+                    root.filtered_catalog
+                        .as_ref()
+                        .map(|catalog| (catalog.constraints.as_slice(), catalog.intersect_outer))
                 }
             }
             _ => None,
         };
 
-        let ix = if let Some(intersect_outer) = catalog_intersection {
+        let ix = if let Some((fast_constraints, intersect_outer)) = catalog {
             // Below a shared root, the catalog key positions identify the same
             // rows for every plan, so the continuation cache is shared too. A
             // terminal probe never continues, so it skips the lookup.
@@ -968,7 +1032,7 @@ impl<'a, 'state, 'exec> JoinState<'a, 'state, 'exec> {
                 check_live: info.table.has_stale_rows(),
             };
             if cols.len() == 1 {
-                let index = prepared.column_index(info, cols[0]);
+                let index = prepared.column_index(info, cols[0], fast_constraints);
                 if let Some(continuations) = continuations {
                     continuations.prepare(continuation_shape, index.shard_count(), |shard| {
                         index.shard_len(shard)
@@ -982,7 +1046,7 @@ impl<'a, 'state, 'exec> JoinState<'a, 'state, 'exec> {
                     filter,
                 }
             } else {
-                let index = prepared.tuple_index(info, cols.as_slice());
+                let index = prepared.tuple_index(info, cols.as_slice(), fast_constraints);
                 if let Some(continuations) = continuations {
                     continuations.prepare(continuation_shape, index.shard_count(), |shard| {
                         index.shard_len(shard)
@@ -1287,7 +1351,7 @@ impl<'a, 'state, 'exec> JoinState<'a, 'state, 'exec> {
                 estimate_size(&stages.instrs[order.get(0)], binding_info),
                 partitions.len(),
             );
-            let mut updates = FrameUpdates::with_capacity(0);
+            let mut updates = FrameUpdates::default();
             for partition in partitions {
                 let db = self.db;
                 let exec_state_for_factory = self.exec_state;
@@ -1545,12 +1609,13 @@ impl<'a, 'state, 'exec> JoinState<'a, 'state, 'exec> {
         // Helper macros (not their own methods to appease the borrow checker).
         macro_rules! drain_updates_body {
             ($updates:expr) => {{
-                if self.exec_state.should_stop() {
+                if $updates.frames() == 0 {
+                    $updates.clear();
+                } else if self.exec_state.should_stop() {
                     return;
-                }
-                // Reject serial buffers first so coarse partition jobs avoid
-                // policy lookups as well as live-state cloning.
-                if action_buf.supports_parallel_drain()
+                } else if action_buf.supports_parallel_drain()
+                    // Reject serial buffers first so coarse partition jobs avoid
+                    // policy lookups as well as live-state cloning.
                     && free_join_can_fork(cur, instr_order.len(), cur_size, $updates.frames())
                     && action_buf.has_available_parallelism()
                 {
@@ -1717,7 +1782,7 @@ impl<'a, 'state, 'exec> JoinState<'a, 'state, 'exec> {
                             prepared.resolve(&prepared_indexes[0]),
                         ),
                     );
-                    let mut updates = FrameUpdates::with_capacity(cmp::min(chunk_size, cur_size));
+                    let mut updates = binding_info.take_frame_updates();
                     for_each_leader!(prober, |val, x| {
                         updates.push_binding(*var, val[0]);
                         x.refine(a.atom, &mut updates);
@@ -1727,6 +1792,7 @@ impl<'a, 'state, 'exec> JoinState<'a, 'state, 'exec> {
                         }
                     });
                     drain_updates!(updates);
+                    binding_info.recycle_frame_updates(updates);
                     binding_info.move_back(a.atom, prober);
                 }
                 [a, b] => {
@@ -1774,7 +1840,7 @@ impl<'a, 'state, 'exec> JoinState<'a, 'state, 'exec> {
                             ((&b_prober, b), (&a_prober, a))
                         };
 
-                    let mut updates = FrameUpdates::with_capacity(cmp::min(chunk_size, cur_size));
+                    let mut updates = binding_info.take_frame_updates();
                     if let (Some(smaller_keys), Some(larger_keys)) =
                         (smaller.sorted_scalar_probe(), larger.sorted_scalar_probe())
                     {
@@ -1884,6 +1950,7 @@ impl<'a, 'state, 'exec> JoinState<'a, 'state, 'exec> {
                         });
                     }
                     drain_updates!(updates, false);
+                    binding_info.recycle_frame_updates(updates);
 
                     binding_info.move_back(a.atom, a_prober);
                     binding_info.move_back(b.atom, b_prober);
@@ -1924,8 +1991,7 @@ impl<'a, 'state, 'exec> JoinState<'a, 'state, 'exec> {
 
                     if smallest_size != 0 {
                         // Smallest leads the scan
-                        let mut updates =
-                            FrameUpdates::with_capacity(cmp::min(chunk_size, cur_size));
+                        let mut updates = binding_info.take_frame_updates();
                         for_each_leader!(probers[smallest], |key, sub| {
                             updates.push_binding(*var, key[0]);
                             for (i, scan) in rest.iter().enumerate() {
@@ -1947,6 +2013,7 @@ impl<'a, 'state, 'exec> JoinState<'a, 'state, 'exec> {
                             }
                         });
                         drain_updates!(updates);
+                        binding_info.recycle_frame_updates(updates);
                     }
                     for (spec, prober) in rest.iter().zip(probers.into_iter()) {
                         binding_info.move_back(spec.atom, prober);
@@ -2004,7 +2071,7 @@ impl<'a, 'state, 'exec> JoinState<'a, 'state, 'exec> {
                     let (mut offset, mut scan_remaining) =
                         cover_scan_bounds(top_partition, cover_subset.size());
                     let mut buffer = TaggedRowBuffer::new(bind.len());
-                    let mut updates = FrameUpdates::with_capacity(cmp::min(chunk_size, cur_size));
+                    let mut updates = binding_info.take_frame_updates();
                     while scan_remaining != 0 {
                         buffer.clear();
                         let table = &self.db.tables[atoms[cover_atom].table].table;
@@ -2042,6 +2109,7 @@ impl<'a, 'state, 'exec> JoinState<'a, 'state, 'exec> {
                         }
                     }
                     drain_updates!(updates);
+                    binding_info.recycle_frame_updates(updates);
                     // Restore the subsets we swapped out.
                     binding_info.move_back_node(cover_atom, cover_node);
                 }
@@ -2098,7 +2166,7 @@ impl<'a, 'state, 'exec> JoinState<'a, 'state, 'exec> {
                 let (mut scan_offset, mut scan_remaining) =
                     cover_scan_bounds(top_partition, cover_subset.size());
                 let mut buffer = TaggedRowBuffer::new(bind.len());
-                let mut updates = FrameUpdates::with_capacity(cmp::min(chunk_size, cur_size));
+                let mut updates = binding_info.take_frame_updates();
                 while scan_remaining != 0 {
                     buffer.clear();
                     let table = &self.db.tables[atoms[cover_atom].table].table;
@@ -2157,6 +2225,7 @@ impl<'a, 'state, 'exec> JoinState<'a, 'state, 'exec> {
                 // cover is binding a superset of the primary key for the
                 // table).
                 drain_updates!(updates);
+                binding_info.recycle_frame_updates(updates);
                 // Restore the subsets we swapped out.
                 binding_info.move_back_node(cover_atom, cover_node);
                 for (_, atom, prober) in index_probers {
@@ -2219,11 +2288,8 @@ impl<'a, 'state, 'exec> JoinState<'a, 'state, 'exec> {
                             }
                         }
                         MatScanMode::Value(index_vars) => {
-                            let keys: Vec<Value> = index_vars
-                                .iter()
-                                .map(|var| binding_info.bindings[*var])
-                                .collect();
-                            if let Some(group) = cover_mat.get(&keys) {
+                            binding_info.fill_mat_key(index_vars);
+                            if let Some(group) = cover_mat.get(&binding_info.mat_key_scratch) {
                                 for vals in group.iter() {
                                     debug_assert!(vals.len() == bind.len());
                                     row_scratch.clear();
@@ -2252,6 +2318,56 @@ impl<'a, 'state, 'exec> JoinState<'a, 'state, 'exec> {
                 bind,
                 to_intersect,
             } => {
+                enum FusedMatWork {
+                    Full,
+                    KeyOnly,
+                    Value(usize),
+                }
+                let work = match mode {
+                    MatScanMode::Lookup(index_vars) => {
+                        debug_assert_eq!(to_intersect.len(), 0);
+                        debug_assert_eq!(bind.len(), 0);
+                        binding_info.fill_mat_key(index_vars);
+                        if binding_info.materializations[*cover]
+                            .get(&binding_info.mat_key_scratch)
+                            .is_some_and(|group| group.len() > 0)
+                        {
+                            advance_leaf!();
+                        }
+                        return;
+                    }
+                    MatScanMode::Value(index_vars) => {
+                        binding_info.fill_mat_key(index_vars);
+                        let Some((group_idx, _, group)) = binding_info.materializations[*cover]
+                            .get_full(&binding_info.mat_key_scratch)
+                            .filter(|(_, _, g)| g.len() > 0)
+                        else {
+                            return;
+                        };
+                        if to_intersect.is_empty() && group.len() == 1 {
+                            let vals = group.iter().next().unwrap();
+                            debug_assert!(vals.len() == bind.len());
+                            for (col, var) in bind.iter() {
+                                binding_info.bindings.insert(*var, vals[col.index()]);
+                            }
+                            advance_leaf!();
+                            return;
+                        }
+                        FusedMatWork::Value(group_idx)
+                    }
+                    MatScanMode::Full => {
+                        if binding_info.materializations[*cover].is_empty() {
+                            return;
+                        }
+                        FusedMatWork::Full
+                    }
+                    MatScanMode::KeyOnly => {
+                        if binding_info.materializations[*cover].is_empty() {
+                            return;
+                        }
+                        FusedMatWork::KeyOnly
+                    }
+                };
                 let keep_for_tail =
                     materialization_is_live_in_tail(&stages.instrs, instr_order, cur + 1, *cover);
                 let restore_materialization = !keep_for_tail;
@@ -2261,8 +2377,7 @@ impl<'a, 'state, 'exec> JoinState<'a, 'state, 'exec> {
                     binding_info.materializations.unwrap_val(*cover)
                 };
                 (|| {
-                    let mut updates: FrameUpdates<'rows, 'exec> =
-                        FrameUpdates::with_capacity(cmp::min(chunk_size, cur_size));
+                    let mut updates = binding_info.take_frame_updates();
                     let probers: SmallVec<[Prober<'_, 'rows, 'exec>; 4]> = to_intersect
                         .iter()
                         .zip(prepared_indexes)
@@ -2292,7 +2407,7 @@ impl<'a, 'state, 'exec> JoinState<'a, 'state, 'exec> {
                             .iter()
                             .all(|(prior, _)| prior.to_index.atom != spec.to_index.atom)
                     }));
-                    let mut key = Vec::with_capacity(4);
+                    let mut key: SmallVec<[Value; 8]> = SmallVec::new();
                     let mut prune_probers = |updates: &mut FrameUpdates<'rows, 'exec>,
                                              mat_key: Option<&[Value]>,
                                              mat_non_key: Option<&[Value]>|
@@ -2321,14 +2436,14 @@ impl<'a, 'state, 'exec> JoinState<'a, 'state, 'exec> {
                         true
                     };
 
-                    match mode {
-                        MatScanMode::Full | MatScanMode::KeyOnly => {
+                    match work {
+                        FusedMatWork::Full | FusedMatWork::KeyOnly => {
                             // enumerate keys
                             for group in cover_mat.iter() {
                                 let group_key = group.0;
                                 let group_val = group.1;
                                 let group_key_len = group_key.len();
-                                if mode == &MatScanMode::Full {
+                                if matches!(work, FusedMatWork::Full) {
                                     // enumerate non-keys
                                     for non_keys in group_val.iter() {
                                         for (col, var) in bind.iter() {
@@ -2359,7 +2474,7 @@ impl<'a, 'state, 'exec> JoinState<'a, 'state, 'exec> {
                                             drain_updates!(updates);
                                         }
                                     }
-                                } else if mode == &MatScanMode::KeyOnly {
+                                } else {
                                     for (col, var) in bind.iter() {
                                         debug_assert!(col.index() < group_key_len);
                                         updates.push_binding(*var, group_key[col.index()]);
@@ -2375,43 +2490,29 @@ impl<'a, 'state, 'exec> JoinState<'a, 'state, 'exec> {
                                 }
                             }
                         }
-                        MatScanMode::Value(index_vars) | MatScanMode::Lookup(index_vars) => {
-                            let keys = index_vars
-                                .iter()
-                                .map(|var| binding_info.bindings[*var])
-                                .collect::<Vec<Value>>();
-                            // lookup keys
-                            if let Some(group) = cover_mat.get(&keys) {
-                                if matches!(mode, MatScanMode::Lookup(_)) {
-                                    debug_assert_eq!(to_intersect.len(), 0);
-                                    debug_assert_eq!(bind.len(), 0);
-                                    if group.len() > 0 {
-                                        updates.finish_frame();
-                                    }
-                                    drain_updates!(updates);
+                        FusedMatWork::Value(group_idx) => {
+                            let (_, group) = cover_mat
+                                .get_index(group_idx)
+                                .expect("validated group index");
+                            for vals in group.iter() {
+                                debug_assert!(vals.len() == bind.len()); // TODO: not true for non-full query
+                                for (col, var) in bind.iter() {
+                                    updates.push_binding(*var, vals[col.index()]);
+                                }
+                                if prune_probers(&mut updates, None, Some(vals)) {
+                                    updates.finish_frame();
                                 } else {
-                                    // enumerate non-keys
-                                    // for vals in group.value().iter() {
-                                    for vals in group.iter() {
-                                        debug_assert!(vals.len() == bind.len()); // TODO: not true for non-full query
-                                        for (col, var) in bind.iter() {
-                                            updates.push_binding(*var, vals[col.index()]);
-                                        }
-                                        if prune_probers(&mut updates, None, Some(vals)) {
-                                            updates.finish_frame();
-                                        } else {
-                                            updates.rollback();
-                                        }
-                                        if updates.frames() >= chunk_size {
-                                            drain_updates!(updates);
-                                        }
-                                    }
+                                    updates.rollback();
+                                }
+                                if updates.frames() >= chunk_size {
+                                    drain_updates!(updates);
                                 }
                             }
                         }
                     }
 
                     drain_updates!(updates);
+                    binding_info.recycle_frame_updates(updates);
                     for (spec, prober) in to_intersect.iter().zip(probers) {
                         binding_info.move_back(spec.0.to_index.atom, prober);
                     }

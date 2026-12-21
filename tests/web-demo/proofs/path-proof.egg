@@ -1,0 +1,22 @@
+;; `prove` explains why a fact holds by printing the rules that derived it.
+;; Requires proofs to be enabled.
+
+(relation edge (i64 i64))
+(relation path (i64 i64))
+
+(rule ((edge x y))
+      ((path x y))
+      :name "an edge is a path")
+
+(rule ((path x y) (edge y z))
+      ((path x z))
+      :name "extend a path by an edge")
+
+(edge 1 2)
+(edge 2 3)
+(edge 3 4)
+
+(run 3)
+
+;; The proof follows the path 1 -> 2 -> 3 -> 4 back to its edges.
+(prove (path 1 4))

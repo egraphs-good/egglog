@@ -2,9 +2,13 @@ use crate::*;
 use std::io::{self, BufRead, BufReader, IsTerminal, Read, Write};
 
 use clap::Parser;
+use egglog_ast::span::SrcFile;
 use env_logger::Env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
+
+/// Node count above which `--to-svg` warns that Graphviz layout will be slow.
+const SVG_SLOW_NODES: usize = 1000;
 
 #[derive(Debug, Parser)]
 #[command(version = env!("FULL_VERSION"), about = env!("CARGO_PKG_DESCRIPTION"))]
@@ -48,12 +52,12 @@ struct Args {
     /// Splits the serialized egraph into primitives and non-primitives
     #[clap(long)]
     serialize_split_primitive_outputs: bool,
-    /// Maximum number of function nodes to render in dot/svg output
-    #[clap(long, default_value = "40")]
-    max_functions: usize,
-    /// Maximum number of calls per function to render in dot/svg output
-    #[clap(long, default_value = "40")]
-    max_calls_per_function: usize,
+    /// Maximum number of functions to keep in the JSON, dot, and SVG output (unlimited by default)
+    #[clap(long)]
+    max_functions: Option<usize>,
+    /// Maximum number of calls per function to keep in the JSON, dot, and SVG output (unlimited by default)
+    #[clap(long)]
+    max_calls_per_function: Option<usize>,
     /// Number of times to inline leaves
     #[clap(long, default_value = "0")]
     serialize_n_inline_leaves: usize,
@@ -78,6 +82,11 @@ struct Args {
     /// Enable proof testing, turning all `check` statements into `prove` statements
     #[clap(long)]
     proof_testing: bool,
+    /// Writes each proof as a web page that renders it with egglog's proof
+    /// viewer, to `DIR/<file stem>-<n>.html` for the file's `n`th proof.
+    /// Implies `--proofs`.
+    #[clap(short = 'P', long, value_name = "DIR", requires = "inputs")]
+    visualize_proofs: Option<PathBuf>,
 }
 
 /// Start a command-line interface for the E-graph.
@@ -100,7 +109,7 @@ pub fn cli(mut egraph: EGraph) {
         egraph = egraph.with_term_encoding_enabled();
     }
 
-    if args.proofs {
+    if args.proofs || args.visualize_proofs.is_some() {
         egraph = egraph.with_proofs_enabled();
     }
 
@@ -141,7 +150,7 @@ pub fn cli(mut egraph: EGraph) {
                 }
             };
 
-            match run_commands(
+            let outputs = match run_commands(
                 &mut egraph,
                 Some(input.to_string_lossy().into_owned()),
                 &program,
@@ -149,14 +158,18 @@ pub fn cli(mut egraph: EGraph) {
                 args.mode,
                 args.extract_dag,
             ) {
-                Ok(None) => {}
+                Ok(Some(outputs)) => outputs,
                 _ => std::process::exit(1),
+            };
+
+            if let Some(dir) = &args.visualize_proofs {
+                write_proof_pages(&egraph, dir, input, &outputs);
             }
 
             if args.to_json || args.to_dot || args.to_svg {
                 let serialized_output = egraph.serialize(SerializeConfig {
-                    max_functions: Some(args.max_functions),
-                    max_calls_per_function: Some(args.max_calls_per_function),
+                    max_functions: args.max_functions,
+                    max_calls_per_function: args.max_calls_per_function,
                     ..SerializeConfig::default()
                 });
                 if !serialized_output.is_complete() {
@@ -190,6 +203,12 @@ pub fn cli(mut egraph: EGraph) {
                     }
                 }
                 if args.to_svg {
+                    let n_nodes = serialized.nodes.len();
+                    if n_nodes > SVG_SLOW_NODES {
+                        log::warn!(
+                            "Laying out {n_nodes} nodes as SVG may take a long time. Pass --max-functions and --max-calls-per-function to render a smaller graph."
+                        );
+                    }
                     let svg_path = serialize_filename.with_extension("svg");
                     if let Err(e) = serialized.to_svg_file(svg_path.clone()) {
                         log::error!(
@@ -289,6 +308,54 @@ impl EGraph {
     }
 }
 
+/// Writes each proof in `outputs`, the outputs of running `input`, as a page in `dir`.
+fn write_proof_pages(egraph: &EGraph, dir: &Path, input: &Path, outputs: &[CommandOutput]) {
+    let stem = input
+        .file_stem()
+        .map(|s| s.to_string_lossy())
+        .unwrap_or_default();
+    let program = program_source(egraph);
+    let proofs = outputs.iter().filter_map(|output| match output {
+        CommandOutput::ProveExists {
+            proof_store,
+            proof_id,
+        } => Some(proof_store.proof_to_string(*proof_id)),
+        _ => None,
+    });
+    for (i, proof) in proofs.enumerate() {
+        let path = dir.join(format!("{stem}-{}.html", i + 1));
+        let page = proofs::proof_viewer::proof_html(&proof, &program);
+        if let Err(e) = std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&path, page)) {
+            log::error!("Failed to write proof to {path:?}: {e}");
+            std::process::exit(1)
+        }
+        log::info!("Wrote proof to {path:?}");
+    }
+}
+
+/// The source files the program's rules and functions were written in, for the
+/// proof viewer to show them as written.
+fn program_source(egraph: &EGraph) -> String {
+    let mut files: Vec<&Arc<SrcFile>> = vec![];
+    for command in &egraph.proof_check_program {
+        let span = match command {
+            ResolvedNCommand::NormRule { rule } => &rule.span,
+            ResolvedNCommand::Function(decl) => &decl.span,
+            _ => continue,
+        };
+        if let Span::Egglog(span) = span
+            && !files.iter().any(|file| Arc::ptr_eq(file, &span.file))
+        {
+            files.push(&span.file);
+        }
+    }
+    files
+        .iter()
+        .map(|file| file.contents.as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn welcome_prompt() -> String {
     format!("Welcome to Egglog REPL! (build: {})", env!("FULL_VERSION"))
 }
@@ -297,6 +364,8 @@ fn should_eval(curr_cmd: &str) -> bool {
     all_sexps(SexpParser::new(None, curr_cmd)).is_ok()
 }
 
+/// Runs `command`, printing its outputs. Returns the outputs, or `None` if it
+/// failed (after logging the error).
 fn run_commands<W>(
     egraph: &mut EGraph,
     filename: Option<String>,
@@ -304,7 +373,7 @@ fn run_commands<W>(
     mut output: W,
     mode: RunMode,
     extract_dag: bool,
-) -> io::Result<Option<Error>>
+) -> io::Result<Option<Vec<CommandOutput>>>
 where
     W: Write,
 {
@@ -316,11 +385,11 @@ where
                 for line in sanitized {
                     writeln!(output, "{line}")?;
                 }
-                None
+                Some(vec![])
             }
             Err(err) => {
                 log::error!("{err}");
-                Some(err)
+                None
             }
         });
     };
@@ -328,8 +397,8 @@ where
     Ok(match egraph.parse_and_run_program(filename, command) {
         Ok(msgs) => {
             if mode != RunMode::NoMessages {
-                for msg in msgs {
-                    match &msg {
+                for msg in &msgs {
+                    match msg {
                         CommandOutput::ExtractBest(dag, _, root) if extract_dag => {
                             write_term_dag(&mut output, dag, std::slice::from_ref(root))?;
                         }
@@ -343,14 +412,14 @@ where
             if mode == RunMode::Interactive {
                 writeln!(output, "(done)")?;
             }
-            None
+            Some(msgs)
         }
         Err(err) => {
             log::error!("{err}");
             if mode == RunMode::Interactive {
                 writeln!(output, "(error)")?;
             }
-            Some(err)
+            None
         }
     })
 }
