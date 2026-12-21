@@ -2,6 +2,7 @@
 
 ## [Unreleased] - ReleaseDate
 
+- Add opt-in recursive, cost-ranked extraction of distinct trees on acyclic constructor graphs via `--ranked-variants` or `EGraph::extract_ranked_variants`.
 - Add an interactive proof viewer (`proof-viewer/egglog-proof-viewer.mjs`, also available as `egglog::proof::VIEWER_JS`), a dependency-free ES module that renders the output of `prove` with an optional custom term renderer. The CLI's `--visualize-proofs <dir>` (`-P`) writes each proof to a standalone page in `<dir>`.
 - **Breaking (CLI):** `--to-json`, `--to-dot`, and `--to-svg` now write the whole e-graph by default. `--max-functions` and `--max-calls-per-function` previously defaulted to 40 and silently truncated all three outputs; they are now unset by default and limit all three when passed. Pass `--max-functions 40 --max-calls-per-function 40` for the old behavior (#1049).
 - Reuse persistent join indexes for fast predicates such as `subsumed = false`. Filtered indexes refresh incrementally when tables change, while seminaive timestamp bounds remain per-query filters.
