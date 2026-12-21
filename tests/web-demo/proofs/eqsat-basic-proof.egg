@@ -1,3 +1,6 @@
+;; Like eqsat-basic, but `prove` prints why the two expressions are equal.
+;; Requires proofs to be enabled.
+
 (datatype Math
   (Num i64)
   (Var String)

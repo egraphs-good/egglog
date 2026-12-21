@@ -85,3 +85,22 @@ fn query_with_proofs_enabled_errors_with_query_api_name() {
         "expected ProofsIncompatibleApi(EGraph::query), got: {err}"
     );
 }
+
+#[test]
+fn requires_proofs_detects_prove_commands() {
+    let eg = EGraph::default();
+    let requires = |program: &str| eg.requires_proofs(None, program).unwrap();
+    assert!(!requires(
+        "(datatype E (Num i64)) (check (= (Num 1) (Num 1)))"
+    ));
+    assert!(requires(
+        "(datatype E (Num i64)) (prove (= (Num 1) (Num 1)))"
+    ));
+    assert!(requires("(prove-exists Num)"));
+    assert!(requires("(fail (prove (= (Num 1) (Num 2))))"));
+    // Comments and strings are not commands.
+    assert!(!requires(
+        "; (prove (= 1 1))\n(datatype E (Var String)) (let v (Var \"(prove\"))"
+    ));
+    assert!(eg.requires_proofs(None, "(prove").is_err());
+}

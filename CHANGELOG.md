@@ -3,7 +3,9 @@
 ## [Unreleased] - ReleaseDate
 
 - Add opt-in recursive, cost-ranked extraction of distinct trees on acyclic constructor graphs via `--ranked-variants` or `EGraph::extract_ranked_variants`.
-
+- Add an interactive proof viewer (`proof-viewer/egglog-proof-viewer.mjs`, also available as `egglog::proof::VIEWER_JS`), a dependency-free ES module that renders the output of `prove` with an optional custom term renderer. The CLI's `--visualize-proofs <dir>` (`-P`) writes each proof to a standalone page in `<dir>`.
+- **Breaking (CLI):** `--to-json`, `--to-dot`, and `--to-svg` now write the whole e-graph by default. `--max-functions` and `--max-calls-per-function` previously defaulted to 40 and silently truncated all three outputs; they are now unset by default and limit all three when passed. Pass `--max-functions 40 --max-calls-per-function 40` for the old behavior (#1049).
+- Reuse persistent join indexes for fast predicates such as `subsumed = false`. Filtered indexes refresh incrementally when tables change, while seminaive timestamp bounds remain per-query filters.
 - Tree extraction materializes each reachable table once and re-relaxes only the rows whose children improved (from #956). Costs, chronological tie-breaking and extracted terms are unchanged.
 - Index construction skips constant radix digits and uses wider digits for larger inputs when they reduce the pass count, preserving row order within each key.
 - Table rebuilds only go incremental when the reverse index is warm enough to be cheaper than a full scan, and repeated sparse full scans eventually warm a cold index. Tables with more than 100 rows (previously 10,000) are eligible. `math-microbenchmark` runs about 20% faster and the eggcc benchmarks 5–25% faster.
@@ -24,6 +26,10 @@
 - Treat tables dropped by `pop` as missing in the name-indexed `Read` and `Write` APIs.
 
 - Escape quotes and backslashes in printed rule names and panic messages, and print command paths as string literals, so the generated syntax round-trips through the parser.
+
+- Make `EGraph::with_proofs_enabled` public (previously CLI-only), so embedders such as the web demo can turn on proofs for an e-graph with custom extensions registered.
+
+- Add `EGraph::requires_proofs` (and `Command::requires_proofs`), which parse a program and report whether it uses a command such as `prove` that needs proofs enabled.
 
 ## [3.0.0] - 2026-08-18
 

@@ -107,11 +107,13 @@ fn terminal_catalog_filter_case(stale: bool, arity: usize) {
         drop(get_column_index_from_tableinfo(
             db.get_table_info(*facts),
             columns[0],
+            &[],
         ));
     } else {
         drop(get_index_from_tableinfo(
             db.get_table_info(*facts),
             &columns,
+            &[],
         ));
     }
     if stale {
@@ -128,10 +130,10 @@ fn terminal_catalog_filter_case(stale: bool, arity: usize) {
     // The index still has a candidate for key 0, but that candidate must not
     // establish existence: its row is stale or fails the remaining constraint.
     if arity == 1 {
-        let index = get_column_index_from_tableinfo(db.get_table_info(*facts), columns[0]);
+        let index = get_column_index_from_tableinfo(db.get_table_info(*facts), columns[0], &[]);
         assert!(index.get().unwrap().get_subset(&v(0)).is_some());
     } else {
-        let index = get_index_from_tableinfo(db.get_table_info(*facts), &columns);
+        let index = get_index_from_tableinfo(db.get_table_info(*facts), &columns, &[]);
         assert!(index.get().unwrap().get_subset(key(0).as_slice()).is_some());
     }
 
@@ -432,6 +434,191 @@ fn materialized_full_and_key_only_morsels_preserve_rejected_frames_and_join_tail
             assert_eq!(actual, expected, "{mode:?}, workers={workers}");
         }
     }
+}
+
+#[test]
+fn fused_intersect_mat_fast_paths_and_value_rollback() {
+    use super::{InPlaceMaterializer, JoinState, MatSpec};
+    use crate::{
+        Database,
+        free_join::{ProcessedConstraints, plan::JoinStages},
+        numeric_id::DenseIdMap,
+        query::{Atom, VarColumnMap},
+        table_shortcuts::{TimestampedTable, v},
+    };
+
+    let [x, y] = [0, 1].map(Variable::from_usize);
+    let input_mat = MatId::from_usize(0);
+    let output_mat = MatId::from_usize(1);
+
+    let mut db = Database::default();
+    let gate = db.add_table(
+        TimestampedTable::new(1, 1, Box::new(|_, _, _, _| false)),
+        std::iter::empty(),
+        std::iter::empty(),
+    );
+    {
+        let mut buf = db.new_buffer(gate);
+        buf.stage_insert(&[v(10)]);
+        buf.stage_insert(&[v(30)]);
+    }
+    db.merge_all();
+
+    let mut atoms = DenseIdMap::new();
+    let mut var_columns = VarColumnMap::default();
+    var_columns.insert(y, ColumnId::from_usize(0));
+    atoms.insert(
+        AtomId::from_usize(0),
+        Atom {
+            table: gate,
+            var_columns,
+            constraints: ProcessedConstraints::dummy(),
+        },
+    );
+    let atoms = Arc::new(atoms);
+
+    let run_case = |stage: JoinStage,
+                    materialization: IndexMap<Vec<Value>, RowBuffer>,
+                    init_bindings: &[(Variable, Value)],
+                    msg_vars: &[Variable]|
+     -> Vec<Vec<Value>> {
+        let stages = JoinStages::new(vec![stage]);
+        let layout = prepared_for(&stages.instrs);
+        let prepared = PreparedJoinIndexes::from_layout(&layout, &[]);
+        let mut binding_info = BindingInfo::default();
+        for &(var, val) in init_bindings {
+            binding_info.bindings.insert(var, val);
+        }
+        binding_info.insert_subset(AtomId::from_usize(0), db.get_table(gate).all());
+        binding_info
+            .materializations
+            .insert(input_mat, Arc::new(materialization));
+        let arena = egglog_concurrency::SharedArena::new();
+        let exec = super::ExecutionState::new(db.read_only_view(), Default::default());
+        let join = JoinState::new(&db, exec.seed(), None, &arena);
+        let mut order = InstrOrder::from_iter(0..stages.instrs.len());
+        let mut leaves = smallvec![false; stages.instrs.len()];
+        let remaining = prepared.all_stage_mask::<u64>();
+        let mut specs = DenseIdMap::new();
+        specs.insert(
+            output_mat,
+            MatSpec {
+                msg_vars: msg_vars.iter().copied().collect(),
+                val_vars: smallvec![],
+            },
+        );
+        let mut materializations = DenseIdMap::new();
+        materializations.insert(output_mat, IndexMap::default());
+        let mut buf = InPlaceMaterializer {
+            specs: &specs,
+            materializations,
+            scratch_key: vec![],
+            scratch_val: vec![],
+        };
+        join.run_plan(
+            &stages,
+            &prepared,
+            &atoms,
+            output_mat,
+            &mut order,
+            &mut leaves,
+            0,
+            None,
+            remaining,
+            &mut binding_info,
+            &mut buf,
+        );
+        assert!(binding_info.materializations.contains_key(input_mat));
+        assert_eq!(binding_info.subsets[AtomId::from_usize(0)].size(), 2);
+        let mut out: Vec<Vec<Value>> = buf
+            .materializations
+            .unwrap_val(output_mat)
+            .into_keys()
+            .collect();
+        out.sort();
+        out
+    };
+
+    // 1. Empty Full and KeyOnly materializations exit early without touching subsets.
+    for mode in [MatScanMode::Full, MatScanMode::KeyOnly] {
+        let out = run_case(
+            JoinStage::FusedIntersectMat {
+                cover: input_mat,
+                mode,
+                bind: smallvec![(ColumnId::new(0), x)],
+                to_intersect: vec![],
+            },
+            IndexMap::default(),
+            &[],
+            &[x],
+        );
+        assert!(out.is_empty());
+    }
+
+    // 2. Lookup hit, empty-group miss, and absent-key miss.
+    let mut lookup_mat = IndexMap::default();
+    let mut nonempty = RowBuffer::new(1);
+    nonempty.add_row(&[v(0)]);
+    lookup_mat.insert(vec![v(1)], nonempty);
+    lookup_mat.insert(vec![v(2)], RowBuffer::new(1));
+    for (probe, expected) in [(v(1), vec![vec![v(1)]]), (v(2), vec![]), (v(3), vec![])] {
+        let out = run_case(
+            JoinStage::FusedIntersectMat {
+                cover: input_mat,
+                mode: MatScanMode::Lookup(smallvec![x]),
+                bind: smallvec![],
+                to_intersect: vec![],
+            },
+            lookup_mat.clone(),
+            &[(x, probe)],
+            &[x],
+        );
+        assert_eq!(out, expected);
+    }
+
+    // 3. Value miss, empty-group miss, singleton fast path, and multi-row Value with rollback.
+    let mut val_mat = IndexMap::default();
+    let mut single = RowBuffer::new(1);
+    single.add_row(&[v(10)]);
+    val_mat.insert(vec![v(1)], single);
+    val_mat.insert(vec![v(2)], RowBuffer::new(1));
+    let mut multi = RowBuffer::new(1);
+    multi.add_row(&[v(10)]);
+    multi.add_row(&[v(20)]); // rejected by gate probe -> updates.rollback()
+    multi.add_row(&[v(30)]);
+    val_mat.insert(vec![v(3)], multi);
+
+    for (probe, expected) in [
+        (v(99), vec![]),
+        (v(2), vec![]),
+        (v(1), vec![vec![v(1), v(10)]]),
+    ] {
+        let out = run_case(
+            JoinStage::FusedIntersectMat {
+                cover: input_mat,
+                mode: MatScanMode::Value(smallvec![x]),
+                bind: smallvec![(ColumnId::new(0), y)],
+                to_intersect: vec![],
+            },
+            val_mat.clone(),
+            &[(x, probe)],
+            &[x, y],
+        );
+        assert_eq!(out, expected);
+    }
+
+    let out = run_case(
+        JoinStage::FusedIntersectMat {
+            cover: input_mat,
+            mode: MatScanMode::Value(smallvec![x]),
+            bind: smallvec![(ColumnId::new(0), y)],
+            to_intersect: vec![(scan(0), smallvec![ColumnId::new(0)])],
+        },
+        val_mat,
+        &[(x, v(3))],
+        &[x, y],
+    );
+    assert_eq!(out, vec![vec![v(3), v(10)], vec![v(3), v(30)]]);
 }
 
 #[test]

@@ -1,0 +1,22 @@
+---
+source: tests/proof_viewer.rs
+expression: proof.to_string()
+---
+(let prf
+  (Sym
+      (= (Add 2 3) (Add 3 2))
+      (Rule
+        (= (Add 3 2) (Add 2 3))
+        (name "rw1")
+        (premises (Fiat (= (Add 2 3) (Add 2 3))))
+        (substitution (a 2) (b 3)))))
+(Trans
+  (= (Add 2 3) (Num 5))
+  prf
+  (Sym
+    (= (Add 3 2) (Num 5))
+    (Rule
+      (= (Num 5) (Add 3 2))
+      (name "rw2")
+      (premises prf (Fiat (= () ())))
+      (substitution (a 3) (b 2)))))

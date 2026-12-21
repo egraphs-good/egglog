@@ -1,0 +1,5 @@
+---
+source: tests/proof_viewer.rs
+expression: proof.to_string()
+---
+(Fiat (= (R 2) (R 2)))

@@ -293,38 +293,22 @@ where
         f: &mut impl FnMut(GenericExpr<Head, Leaf>) -> GenericExpr<Head, Leaf>,
     ) -> Self {
         match self {
-            GenericNCommand::Sort {
-                span,
-                name,
-                presort_and_args,
-                uf,
-                proof_func,
-                container_rebuild,
-                proof_constructors,
-                unionable,
-            } => GenericNCommand::Sort {
-                span,
-                name,
-                presort_and_args,
-                uf,
-                proof_func,
-                container_rebuild,
-                proof_constructors,
-                unionable,
-            },
+            GenericNCommand::Sort { .. }
+            | GenericNCommand::AddRuleset(..)
+            | GenericNCommand::UnstableCombinedRuleset(..)
+            | GenericNCommand::PrintOverallStatistics(..)
+            | GenericNCommand::PrintFunction(..)
+            | GenericNCommand::ProveExists(..)
+            | GenericNCommand::PrintSize(..)
+            | GenericNCommand::Push(..)
+            | GenericNCommand::Pop(..)
+            | GenericNCommand::Input { .. } => self,
             GenericNCommand::Function(func) => GenericNCommand::Function(func.visit_exprs(f)),
-            GenericNCommand::AddRuleset(span, name) => GenericNCommand::AddRuleset(span, name),
-            GenericNCommand::UnstableCombinedRuleset(span, name, rulesets) => {
-                GenericNCommand::UnstableCombinedRuleset(span, name, rulesets)
-            }
             GenericNCommand::NormRule { rule } => GenericNCommand::NormRule {
                 rule: rule.visit_exprs(f),
             },
             GenericNCommand::RunSchedule(schedule) => {
                 GenericNCommand::RunSchedule(schedule.visit_exprs(f))
-            }
-            GenericNCommand::PrintOverallStatistics(span, file) => {
-                GenericNCommand::PrintOverallStatistics(span, file)
             }
             GenericNCommand::CoreAction(action) => {
                 GenericNCommand::CoreAction(action.visit_exprs(f))
@@ -336,25 +320,13 @@ where
                 span,
                 facts.into_iter().map(|fact| fact.visit_exprs(f)).collect(),
             ),
-            GenericNCommand::PrintFunction(span, name, n, file, mode) => {
-                GenericNCommand::PrintFunction(span, name, n, file, mode)
-            }
-            GenericNCommand::ProveExists(span, constructor) => {
-                GenericNCommand::ProveExists(span, constructor)
-            }
-            GenericNCommand::PrintSize(span, name) => GenericNCommand::PrintSize(span, name),
             GenericNCommand::Output { span, file, exprs } => GenericNCommand::Output {
                 span,
                 file,
                 exprs: exprs.into_iter().map(f).collect(),
             },
-            GenericNCommand::Push(n) => GenericNCommand::Push(n),
-            GenericNCommand::Pop(span, n) => GenericNCommand::Pop(span, n),
             GenericNCommand::Fail(span, cmd) => {
                 GenericNCommand::Fail(span, Box::new(cmd.visit_exprs(f)))
-            }
-            GenericNCommand::Input { span, name, file } => {
-                GenericNCommand::Input { span, name, file }
             }
             GenericNCommand::UserDefined(span, name, exprs) => {
                 // We can't map `f` over UserDefined because UserDefined always assumes plain `Expr`s
@@ -454,19 +426,7 @@ where
         self,
         f: &mut impl FnMut(GenericExpr<Head, Leaf>) -> GenericExpr<Head, Leaf>,
     ) -> Self {
-        match self {
-            GenericSchedule::Saturate(span, sched) => {
-                GenericSchedule::Saturate(span, Box::new(sched.visit_exprs(f)))
-            }
-            GenericSchedule::Repeat(span, size, sched) => {
-                GenericSchedule::Repeat(span, size, Box::new(sched.visit_exprs(f)))
-            }
-            GenericSchedule::Run(span, config) => GenericSchedule::Run(span, config.visit_exprs(f)),
-            GenericSchedule::Sequence(span, scheds) => GenericSchedule::Sequence(
-                span,
-                scheds.into_iter().map(|s| s.visit_exprs(f)).collect(),
-            ),
-        }
+        self.visit_queries(&mut |facts| facts.into_iter().map(|fact| fact.visit_exprs(f)).collect())
     }
 
     /// Remaps every head and leaf symbol in the schedule using the supplied closures.
@@ -1568,7 +1528,8 @@ pub(crate) type ResolvedActions = GenericActions<ResolvedCall, ResolvedVar>;
 pub(crate) type MappedActions<Head, Leaf> = GenericActions<CorrespondingVar<Head, Leaf>, Leaf>;
 
 pub type Rule = GenericRule<String, String>;
-pub(crate) type ResolvedRule = GenericRule<ResolvedCall, ResolvedVar>;
+/// A typechecked rule; see [`crate::TypeInfo::typecheck_rule`].
+pub type ResolvedRule = GenericRule<ResolvedCall, ResolvedVar>;
 
 pub type Rewrite = GenericRewrite<String, String>;
 
@@ -1680,6 +1641,38 @@ where
     Head: Clone + Display,
     Leaf: Clone + PartialEq + Eq + Display + Hash,
 {
+    /// Whether this command needs proofs enabled, such as `prove`.
+    pub fn requires_proofs(&self) -> bool {
+        match self {
+            GenericCommand::Prove(..) | GenericCommand::ProveExists(..) => true,
+            GenericCommand::Fail(_, command) => command.requires_proofs(),
+            GenericCommand::Sort { .. }
+            | GenericCommand::Datatype { .. }
+            | GenericCommand::Datatypes { .. }
+            | GenericCommand::Constructor { .. }
+            | GenericCommand::Relation { .. }
+            | GenericCommand::Function { .. }
+            | GenericCommand::AddRuleset(..)
+            | GenericCommand::UnstableCombinedRuleset(..)
+            | GenericCommand::Rule { .. }
+            | GenericCommand::Rewrite(..)
+            | GenericCommand::BiRewrite(..)
+            | GenericCommand::Action(..)
+            | GenericCommand::Extract(..)
+            | GenericCommand::RunSchedule(..)
+            | GenericCommand::PrintOverallStatistics(..)
+            | GenericCommand::Check(..)
+            | GenericCommand::PrintFunction(..)
+            | GenericCommand::PrintSize(..)
+            | GenericCommand::Push(..)
+            | GenericCommand::Pop(..)
+            | GenericCommand::Include(..)
+            | GenericCommand::Input { .. }
+            | GenericCommand::Output { .. }
+            | GenericCommand::UserDefined(..) => false,
+        }
+    }
+
     /// The current egglog AST has strings even when resolved.
     /// We map over those strings with this function, used by sanitize_internal_symbols.
     pub fn map_string_symbols(

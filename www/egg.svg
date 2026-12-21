@@ -1,0 +1,22 @@
+<!-- From https://egraphs-good.github.io/assets/egg.svg -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9.235199 11.603702">
+  <defs>
+    <radialGradient id="light" gradientUnits="userSpaceOnUse"
+        gradientTransform="matrix(0.95779132,0.00257064,-0.00227418,0.98576341,1.979621,0.53372572)"
+        cx="40.856476" cy="43.903767" r="1.7623085">
+      <stop stop-color="#e9bd82" offset="0"/>
+      <stop stop-color="#ecc18e" stop-opacity="0" offset="1"/>
+    </radialGradient>
+  </defs>
+  <g transform="translate(-22.008904,-38.060082)">
+    <g transform="matrix(2.3681134,0,0,2.2966658,-71.021896,-56.836854)">
+      <path fill="#d9903a" fill-opacity="0.99450546" stroke="black" stroke-width="0.28943673"
+          d="m 42.996989,44.184271 c 0,1.291578 -0.775266,1.999979 -1.762309,1.999979 -0.987043,0 -1.762308,-0.708401 -1.762308,-1.999979 0,-1.291577 0.997816,-2.677237 1.762308,-2.677237 0.764492,0 1.762309,1.38566 1.762309,2.677237 z"/>
+      <path fill="url(#light)"
+          d="m 42.996989,44.396885 c 0,1.291578 -0.754273,1.787365 -1.684717,1.787365 -0.930442,0 -1.684715,-0.495787 -1.684715,-1.787365 0,-1.291577 0.953883,-2.889851 1.684715,-2.889851 0.730833,0 1.684717,1.598274 1.684717,2.889851 z"/>
+    </g>
+    <path transform="translate(0.07645994,-0.33072917)" stroke="black"
+        stroke-width="0.60421515" stroke-linecap="round"
+        d="M 24.910431,45.616439 h 3.279225 M 24.910431,44.104797 h 3.279225"/>
+  </g>
+</svg>

@@ -20,7 +20,7 @@ fn drain_preserves_instruction_order_and_side_buffer_pairing() {
     let atom0 = AtomId::from_usize(0);
     let atom1 = AtomId::from_usize(1);
     let var = Variable::from_usize(2);
-    let mut updates = FrameUpdates::with_capacity(2);
+    let mut updates = FrameUpdates::default();
     updates.push_binding(var, Value::from_usize(7));
     updates.refine_atom(atom0, AtomRows::dense(range(1, 3)));
     updates.refine_atom_dense(atom1, range(4, 5));
@@ -75,7 +75,7 @@ fn drain_preserves_instruction_order_and_side_buffer_pairing() {
 #[test]
 fn rollback_discards_partial_side_payloads_and_rebases_ids() {
     let atom = AtomId::from_usize(0);
-    let mut updates = FrameUpdates::with_capacity(2);
+    let mut updates = FrameUpdates::default();
     updates.refine_atom(atom, AtomRows::dense(range(1, 2)));
     updates.finish_frame();
 
@@ -101,7 +101,7 @@ fn rollback_discards_partial_side_payloads_and_rebases_ids() {
 #[test]
 fn clear_resets_checkpoints_and_allows_reuse() {
     let atom = AtomId::from_usize(0);
-    let mut updates = FrameUpdates::with_capacity(1);
+    let mut updates = FrameUpdates::default();
     updates.refine_atom(atom, AtomRows::dense(range(1, 2)));
     updates.finish_frame();
     updates.refine_atom(atom, AtomRows::dense(range(3, 4)));
