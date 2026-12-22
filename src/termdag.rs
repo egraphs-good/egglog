@@ -503,49 +503,136 @@ impl TermDag {
     ///
     /// Panics if the term or any of its subterms are not in the DAG.
     pub fn to_string(&self, term: TermId) -> String {
-        let mut result = String::new();
-        // subranges of the `result` string containing already stringified subterms
-        let mut ranges = HashMap::<TermId, (usize, usize)>::default();
-        // use a stack to avoid stack overflow
-
-        let mut stack = vec![(term, false, None)];
-        while let Some((id, space_before, mut start_index)) = stack.pop() {
-            if space_before {
-                result.push(' ');
+        match &self.nodes[term] {
+            Term::Var(v) => return v.clone(),
+            Term::Lit(lit) => return lit.to_string(),
+            Term::App(name, children) if children.is_empty() => {
+                let mut result = String::with_capacity(name.len() + 2);
+                result.push('(');
+                result.push_str(name);
+                result.push(')');
+                return result;
             }
+            Term::App(..) => {}
+        }
 
-            if let Some((start, end)) = ranges.get(&id) {
-                result.extend_from_within(*start..*end);
+        #[derive(Clone, Copy)]
+        enum TermSpan {
+            Len(usize),
+            Lit(usize, usize),
+            Range(usize, usize),
+        }
+
+        // First compute exact UTF-8 byte lengths over the reachable DAG so
+        // `result` can be allocated once without repeated exponential reallocs.
+        // Literals are formatted once into `lit_buf` and copied in pass 2.
+        let mut spans = HashMap::<TermId, TermSpan>::default();
+        let mut lit_buf = String::new();
+        let mut len_stack = vec![(term, false)];
+        while let Some((id, children_done)) = len_stack.pop() {
+            if spans.contains_key(&id) {
                 continue;
             }
-
-            match self.nodes[id].clone() {
+            match &self.nodes[id] {
+                Term::App(name, children) if children.is_empty() => {
+                    let len = name
+                        .len()
+                        .checked_add(2)
+                        .expect("term string length overflows usize");
+                    spans.insert(id, TermSpan::Len(len));
+                }
                 Term::App(name, children) => {
-                    if start_index.is_some() {
-                        result.push(')');
+                    if children_done {
+                        let mut len = name
+                            .len()
+                            .checked_add(2)
+                            .and_then(|n| n.checked_add(children.len()))
+                            .expect("term string length overflows usize");
+                        for &c in children {
+                            let child_len = match spans[&c] {
+                                TermSpan::Len(n) => n,
+                                TermSpan::Lit(start, end) => end - start,
+                                TermSpan::Range(..) => {
+                                    unreachable!("child length must be computed before parent")
+                                }
+                            };
+                            len = len
+                                .checked_add(child_len)
+                                .expect("term string length overflows usize");
+                        }
+                        spans.insert(id, TermSpan::Len(len));
                     } else {
-                        stack.push((id, false, Some(result.len())));
-                        write!(&mut result, "({name}").unwrap();
-                        for c in children.iter().rev() {
-                            stack.push((*c, true, None));
+                        len_stack.push((id, true));
+                        for &c in children.iter().rev() {
+                            if !spans.contains_key(&c) {
+                                len_stack.push((c, false));
+                            }
                         }
                     }
                 }
                 Term::Lit(lit) => {
-                    start_index = Some(result.len());
-                    write!(&mut result, "{lit}").unwrap();
+                    let start = lit_buf.len();
+                    write!(&mut lit_buf, "{lit}").unwrap();
+                    spans.insert(id, TermSpan::Lit(start, lit_buf.len()));
                 }
                 Term::Var(v) => {
-                    start_index = Some(result.len());
-                    write!(&mut result, "{v}").unwrap();
+                    spans.insert(id, TermSpan::Len(v.len()));
                 }
-            }
-
-            if let Some(start_index) = start_index {
-                ranges.insert(id, (start_index, result.len()));
             }
         }
 
+        let total_len = match spans[&term] {
+            TermSpan::Len(n) => n,
+            TermSpan::Lit(start, end) => end - start,
+            TermSpan::Range(..) => unreachable!("root length must be computed"),
+        };
+        let mut result = String::with_capacity(total_len);
+        // use a stack to avoid stack overflow
+        let mut stack = vec![(term, false, None)];
+        while let Some((id, space_before, start_index)) = stack.pop() {
+            if space_before {
+                result.push(' ');
+            }
+
+            match spans.get(&id) {
+                Some(&TermSpan::Range(start, end)) => {
+                    result.extend_from_within(start..end);
+                    continue;
+                }
+                Some(&TermSpan::Lit(start, end)) => {
+                    result.push_str(&lit_buf[start..end]);
+                    continue;
+                }
+                _ => {}
+            }
+
+            match &self.nodes[id] {
+                Term::App(name, children) if children.is_empty() => {
+                    result.push('(');
+                    result.push_str(name);
+                    result.push(')');
+                }
+                Term::App(name, children) => {
+                    if let Some(start_index) = start_index {
+                        result.push(')');
+                        spans.insert(id, TermSpan::Range(start_index, result.len()));
+                    } else {
+                        stack.push((id, false, Some(result.len())));
+                        result.push('(');
+                        result.push_str(name);
+                        for &c in children.iter().rev() {
+                            stack.push((c, true, None));
+                        }
+                    }
+                }
+                Term::Lit(_) => unreachable!("literals are emitted from lit_buf"),
+                Term::Var(v) => {
+                    result.push_str(v);
+                }
+            }
+        }
+
+        debug_assert_eq!(result.len(), total_len);
         result
     }
 }
@@ -729,5 +816,46 @@ mod tests {
             !buf_has_lonely,
             "bindings contain standalone closing paren in\n{buf}"
         );
+    }
+
+    #[test]
+    fn test_to_string_preallocates_exact_len_for_shared_dag_and_edge_cases() {
+        let mut td = TermDag::default();
+        let var = td.var("αβ".into());
+        let unit = td.lit(Literal::Unit);
+        let flag = td.lit(Literal::Bool(true));
+        let num = td.lit(Literal::Int(-42));
+        let flt = td.lit(Literal::Float(ordered_float::OrderedFloat(3.5)));
+        let txt = td.lit(Literal::String("hi \"λ\"\n".into()));
+        let nil = td.app("nil".into(), vec![]);
+
+        assert_eq!(td.to_string(var), "αβ");
+        assert_eq!(td.to_string(unit), "()");
+        assert_eq!(td.to_string(flag), "true");
+        assert_eq!(td.to_string(num), "-42");
+        assert_eq!(td.to_string(flt), "3.5");
+        assert_eq!(td.to_string(txt), "\"hi \\\"λ\\\"\n\"");
+        assert_eq!(td.to_string(nil), "(nil)");
+
+        let mut cur = td.app("mix".into(), vec![var, unit, flag, num, flt, txt, nil, nil]);
+        let mut expected = td.to_string(cur);
+        assert_eq!(
+            expected,
+            "(mix αβ () true -42 3.5 \"hi \\\"λ\\\"\n\" (nil) (nil))"
+        );
+        for _ in 0..8 {
+            cur = td.app("dup".into(), vec![cur, cur]);
+            expected = format!("(dup {expected} {expected})");
+        }
+        let got = td.to_string(cur);
+        assert_eq!(got, expected);
+        assert!(got.capacity() >= got.len());
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_to_string_panics_on_missing_term() {
+        let td = TermDag::default();
+        let _ = td.to_string(0);
     }
 }
