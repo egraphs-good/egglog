@@ -1726,6 +1726,72 @@ fn test_serialize_message_max_calls_per_function() {
 }
 
 #[test]
+fn test_serialize_empty_eclass() {
+    let mut egraph = EGraph::default();
+    egraph
+        .parse_and_run_program(
+            None,
+            r#"
+            (datatype Math (a) (f Math))
+            (f (a))
+            (delete (a))
+            "#,
+        )
+        .unwrap();
+    let serialize_output = egraph.serialize(SerializeConfig::default());
+    let nodes = &serialize_output.egraph.nodes;
+    assert_eq!(nodes.len(), 2);
+    let child_id = &nodes.values().find(|n| n.op == "f").unwrap().children[0];
+    let child = &nodes[child_id];
+    assert_eq!(child.op, "EMPTY-ECLASS");
+    assert_eq!(
+        egraph.from_node_id(child_id),
+        egglog::SerializedNode::EmptyEClass(egraph.class_id_to_value(&child.eclass))
+    );
+    assert!(serialize_output.empty_eclasses.contains(&child.eclass));
+    assert!(!serialize_output.is_complete());
+    assert_eq!(
+        serialize_output.omitted_description(),
+        "Empty e-classes: 1\n"
+    );
+}
+
+#[test]
+fn test_serialize_omitted_eclass_is_not_empty() {
+    let mut egraph = EGraph::default();
+    egraph
+        .parse_and_run_program(
+            None,
+            r#"
+            (datatype Math (f Math) (leaf i64))
+            (leaf 0) (f (leaf 1))
+            "#,
+        )
+        .unwrap();
+    // Each limit drops `(leaf 1)`, but keeps the call to `f` that points to it.
+    for (max_functions, max_calls_per_function, description) in [
+        (Some(1), None, "Omitted: leaf\n"),
+        (None, Some(1), "Truncated: leaf\n"),
+    ] {
+        let serialize_output = egraph.serialize(SerializeConfig {
+            max_functions,
+            max_calls_per_function,
+            ..SerializeConfig::default()
+        });
+        let nodes = &serialize_output.egraph.nodes;
+        let child_id = &nodes.values().find(|n| n.op == "f").unwrap().children[0];
+        let child = &nodes[child_id];
+        assert_eq!(child.op, "[...]");
+        assert_eq!(
+            egraph.from_node_id(child_id),
+            egglog::SerializedNode::Omitted(egraph.class_id_to_value(&child.eclass))
+        );
+        assert!(serialize_output.empty_eclasses.is_empty());
+        assert_eq!(serialize_output.omitted_description(), description);
+    }
+}
+
+#[test]
 fn eqsat_basic_term_encoding_roundtrip() {
     fn render_program(commands: &[ResolvedCommand]) -> String {
         let text = sanitize_internal_names(commands)

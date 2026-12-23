@@ -30,6 +30,8 @@
 
 - Add `EGraph::requires_proofs` (and `Command::requires_proofs`), which parse a program and report whether it uses a command such as `prove` that needs proofs enabled.
 
+- **Breaking:** e-classes with no nodes (e.g. after `delete`) serialize as `EMPTY-ECLASS` instead of `[...]` when no size limit was hit, and the CLI warns about them. `SerializedNode::Dummy` is split into `Omitted` and `EmptyEClass`, and `SerializeOutput` gains `empty_eclasses`, which makes `is_complete` return false (#724).
+
 ## [3.0.0] - 2026-08-18
 
 ### Breaking changes
