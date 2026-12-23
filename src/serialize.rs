@@ -22,14 +22,20 @@ pub struct SerializeOutput {
     pub truncated_functions: Vec<String>,
     /// Functions that were discarded from the output, because more functions were present than max_functions
     pub discarded_functions: Vec<String>,
+    /// E-classes that are referenced but have no nodes, for example because they were deleted.
+    /// Always empty if any functions were truncated or discarded, since a class without nodes
+    /// might then only be missing them because of the limits.
+    pub empty_eclasses: Vec<egraph_serialize::ClassId>,
 }
 
 impl SerializeOutput {
-    /// Returns true if the serialization is complete and no functions were truncated or discarded.
+    /// Returns true if no functions were truncated or discarded and there are no empty e-classes.
     pub fn is_complete(&self) -> bool {
-        self.truncated_functions.is_empty() && self.discarded_functions.is_empty()
+        self.truncated_functions.is_empty()
+            && self.discarded_functions.is_empty()
+            && self.empty_eclasses.is_empty()
     }
-    /// Description of what was omitted from the e-graph
+    /// Description of what was omitted from the e-graph, including the number of empty e-classes
     pub fn omitted_description(&self) -> String {
         let mut msg = String::new();
         if !self.discarded_functions.is_empty() {
@@ -44,6 +50,9 @@ impl SerializeOutput {
                 self.truncated_functions.join(", ")
             ));
         }
+        if !self.empty_eclasses.is_empty() {
+            msg.push_str(&format!("Empty e-classes: {}\n", self.empty_eclasses.len()));
+        }
         msg
     }
 }
@@ -53,6 +62,9 @@ struct Serializer {
     node_ids: NodeIDs,
     result: egraph_serialize::EGraph,
     let_bindings: HashMap<egraph_serialize::ClassId, Vec<String>>,
+    /// Whether any functions were truncated or discarded.
+    has_omitted: bool,
+    empty_eclasses: Vec<egraph_serialize::ClassId>,
 }
 
 /// Default is used for exporting JSON and will output all nodes.
@@ -80,8 +92,11 @@ pub enum SerializedNode {
     },
     /// A primitive value.
     Primitive(Value),
-    /// A dummy node used to represent omitted nodes.
-    Dummy(Value),
+    /// A placeholder for an e-class whose nodes are all missing from the output, when some nodes
+    /// were omitted due to size constraints.
+    Omitted(Value),
+    /// A placeholder for an e-class that has no nodes, for example because they were deleted.
+    EmptyEClass(Value),
     /// A node that was split into multiple e-classes.
     Split(Box<SerializedNode>),
 }
@@ -106,7 +121,7 @@ impl EGraph {
     /// - Primitives: 1.0
     /// - Function without costs: 1.0
     /// - Function with costs: the cost
-    /// - Omitted nodes: infinite
+    /// - Placeholders for omitted nodes (`[...]`) and empty e-classes (`EMPTY-ECLASS`): infinite
     ///
     /// For node IDs:
     /// - Functions: Function name + hash of input values
@@ -199,6 +214,8 @@ impl EGraph {
             node_ids,
             result: egraph_serialize::EGraph::default(),
             let_bindings,
+            has_omitted: !truncated_functions.is_empty() || !discarded_functions.is_empty(),
+            empty_eclasses: Vec::new(),
         };
 
         for (func, input, output, subsumed, class_id, node_id) in all_calls {
@@ -233,6 +250,7 @@ impl EGraph {
             egraph: serializer.result,
             truncated_functions,
             discarded_functions,
+            empty_eclasses: serializer.empty_eclasses,
         }
     }
 
@@ -256,7 +274,7 @@ impl EGraph {
         Value::new_const(bits.parse().unwrap())
     }
 
-    /// Gets the serialized node ID for the primitive, omitted, or function value.
+    /// Gets the serialized node ID for the primitive, omitted, empty e-class, or function value.
     pub fn to_node_id(
         &self,
         sort: Option<&ArcSort>,
@@ -270,8 +288,11 @@ impl EGraph {
             SerializedNode::Primitive(value) => {
                 format!("primitive-{}", self.value_to_class_id(sort.unwrap(), value)).into()
             }
-            SerializedNode::Dummy(value) => {
-                format!("dummy-{}", self.value_to_class_id(sort.unwrap(), value)).into()
+            SerializedNode::Omitted(value) => {
+                format!("omitted-{}", self.value_to_class_id(sort.unwrap(), value)).into()
+            }
+            SerializedNode::EmptyEClass(value) => {
+                format!("empty-{}", self.value_to_class_id(sort.unwrap(), value)).into()
             }
             SerializedNode::Split(node) => format!("split-{}", self.to_node_id(sort, *node)).into(),
         }
@@ -293,9 +314,13 @@ impl EGraph {
                 let class_id: egraph_serialize::ClassId = rest.into();
                 SerializedNode::Primitive(self.class_id_to_value(&class_id))
             }
-            "dummy" => {
+            "omitted" => {
                 let class_id: egraph_serialize::ClassId = rest.into();
-                SerializedNode::Dummy(self.class_id_to_value(&class_id))
+                SerializedNode::Omitted(self.class_id_to_value(&class_id))
+            }
+            "empty" => {
+                let class_id: egraph_serialize::ClassId = rest.into();
+                SerializedNode::EmptyEClass(self.class_id_to_value(&class_id))
             }
             "split" => {
                 let (_offset, rest) = rest.split_once('-').unwrap();
@@ -322,13 +347,20 @@ impl EGraph {
                 .node_ids
                 .entry(class_id.clone())
                 .or_insert_with(|| {
-                    // If we don't find node IDs for this class, it means that all nodes for it were omitted due to size constraints
-                    // In this case, add a dummy node in this class to represent the missing nodes
-                    let node_id = self.to_node_id(Some(sort), SerializedNode::Dummy(value));
+                    // If we don't find node IDs for this class, either its nodes were omitted due to size constraints or it is empty.
+                    // We can only be sure that it is empty if nothing was omitted.
+                    // In both cases, add a placeholder node in this class, so that there is a node to point to.
+                    let (op, node) = if serializer.has_omitted {
+                        ("[...]", SerializedNode::Omitted(value))
+                    } else {
+                        serializer.empty_eclasses.push(class_id.clone());
+                        ("EMPTY-ECLASS", SerializedNode::EmptyEClass(value))
+                    };
+                    let node_id = self.to_node_id(Some(sort), node);
                     serializer.result.nodes.insert(
                         node_id.clone(),
                         egraph_serialize::Node {
-                            op: "[...]".to_string(),
+                            op: op.to_string(),
                             eclass: class_id.clone(),
                             cost: NotNan::new(f64::INFINITY).unwrap(),
                             children: vec![],
