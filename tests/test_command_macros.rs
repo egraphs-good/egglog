@@ -90,7 +90,7 @@ fn test_single_macro_with_desugar_program() {
     let input = r#"
         (datatype Math (Num i64))
         (rule ((Num x)) ((Num (+ x 1))))
-        (let a (Num 1))
+        (let $a (Num 1))
     "#;
 
     let result = egraph
@@ -119,7 +119,7 @@ fn test_single_macro_with_desugar_program() {
 
     // Check that let is desugared correctly
     assert!(
-        output.contains("(set (a) (Num 1))"),
+        output.contains("(set ($a) (Num 1))"),
         "Expected let desugared"
     );
 }
@@ -203,7 +203,7 @@ fn test_macro_adds_commands_after_rules() {
     let input = r#"
         (datatype Math (Num i64))
         (rule ((Num x)) ((Num (+ x 1))))
-        (let a (Num 1))
+        (let $a (Num 1))
     "#;
 
     let result = egraph
@@ -222,8 +222,8 @@ fn test_macro_adds_commands_after_rules() {
 
     // The let should still be there, unaffected
     assert!(
-        output.contains("(set (a) (Num 1))"),
-        "Expected desugared a: {output}"
+        output.contains("(set ($a) (Num 1))"),
+        "Expected desugared $a: {output}"
     );
 }
 
@@ -283,9 +283,9 @@ fn test_macros_work_with_actual_program_execution() {
         r#"
         (datatype Math (Num i64))
         (rule ((Num x)) ((Num (+ x 1))))
-        (let a (Num 1))
+        (let $a (Num 1))
         (run 1)
-        (check (= a (Num 1)))
+        (check (= $a (Num 1)))
         "#,
     );
 
@@ -327,9 +327,9 @@ fn test_macro_accesses_type_info() {
         r#"
         (datatype Math (Num i64))
         (rule ((Num x)) ((Num (+ x 1))))
-        (let a (Num 1))
+        (let $a (Num 1))
         (constructor B () Math)
-        (union a (B))
+        (union $a (B))
         (check (= (B) (Num 1)))
         "#,
     );

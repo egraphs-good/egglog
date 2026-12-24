@@ -3166,9 +3166,9 @@ mod tests {
             .parse_and_run_program(
                 None,
                 "
-                (let a (vec-of 1 2 3 4 5 6))
-                (let b (vec-of 6 5 4 3 2 1))
-                (check (= (inner-product a b) 56))
+                (let $a (vec-of 1 2 3 4 5 6))
+                (let $b (vec-of 6 5 4 3 2 1))
+                (check (= (inner-product $a $b) 56))
             ",
             )
             .unwrap();
@@ -3199,7 +3199,7 @@ mod tests {
                 (datatype X (x))
                 (sort XFn (UnstableFn (X) X))
                 (function id (X) X :merge old)
-                (let f (unstable-fn "id"))
+                (let $f (unstable-fn "id"))
                 "#,
             )
             .unwrap();
@@ -3464,8 +3464,8 @@ mod tests {
                 (constructor cheap-1 () Math)
                 ; we make the container cheap so that it will be extracted if possible, but then we mark it as subsumed
                 ; so the (expensive) expr should be extracted instead
-                (let res (container (cheap)))
-                (union res (expensive))
+                (let $res (container (cheap)))
+                (union $res (expensive))
                 (cheap)
                 (cheap-1)
                 (subsume (container (cheap)))
@@ -3494,7 +3494,7 @@ mod tests {
             .parse_and_run_program(
                 None,
                 r#"
-                (extract res)
+                (extract $res)
                 "#,
             )
             .unwrap();
@@ -3515,7 +3515,7 @@ mod tests {
                 (constructor expensive () Math :cost 100)
                 (constructor cheap () Math)
                 (expensive)
-                (let x (cheap))
+                (let $x (cheap))
                 (subsume (cheap))
                 "#,
             )
@@ -3527,7 +3527,7 @@ mod tests {
             .parse_and_run_program(
                 None,
                 r#"
-                (union (expensive) x)
+                (union (expensive) $x)
                 "#,
             )
             .unwrap();
@@ -3540,7 +3540,7 @@ mod tests {
             .parse_and_run_program(
                 None,
                 r#"
-                (extract x)
+                (extract $x)
                 "#,
             )
             .unwrap();
@@ -3574,7 +3574,7 @@ mod tests {
         let err = EGraph::default()
             .parse_and_run_program(
                 None,
-                "(sort Math)(constructor Num (i64) Math)(let x (Num 5))(extract x -1)",
+                "(sort Math)(constructor Num (i64) Math)(let $x (Num 5))(extract $x -1)",
             )
             .unwrap_err();
         assert!(matches!(err, Error::ExtractError(..)));
@@ -3592,17 +3592,17 @@ mod tests {
     }
 
     /// Regression test: `SymbolGen::fresh` minted colliding names for
-    /// different hints (e.g. hint "x" at count 11 and hint "x1" at count 1
-    /// both produce "@x11"). Two distinct globals sharing one minted name
+    /// different hints (e.g. hint "$x" at count 11 and hint "$x1" at count 1
+    /// both produce "@$x11"). Two distinct globals sharing one minted name
     /// were then conflated while compiling an action, silently binding a
     /// global to the wrong term.
     #[test]
     fn test_fresh_name_collision_globals() {
         let mut egraph = EGraph::default();
-        // Each `(or2 x y)` command consumes one `fresh("x")`. After the ten
-        // `t` commands (plus the definition of `x` itself), the minted name
-        // for a fresh "x" is "@x11". Global `x1` has only been minted once
-        // (by its own definition), so minting for it also produces "@x11".
+        // Each `(or2 $x $y)` command consumes one `fresh("$x")`. After the ten
+        // `$t` commands (plus the definition of `$x` itself), the minted name
+        // for a fresh "$x" is "@$x11". Global `$x1` has only been minted once
+        // (by its own definition), so minting for it also produces "@$x11".
         // The final command references both globals, conflating them.
         egraph
             .parse_and_run_program(
@@ -3612,32 +3612,32 @@ mod tests {
                 (constructor var (String) B)
                 (constructor and2 (B B) B)
                 (constructor or2 (B B) B)
-                (let x (var "x"))
-                (let y (var "y"))
-                (let t1 (or2 x y))
-                (let t2 (or2 x y))
-                (let t3 (or2 x y))
-                (let t4 (or2 x y))
-                (let t5 (or2 x y))
-                (let t6 (or2 x y))
-                (let t7 (or2 x y))
-                (let t8 (or2 x y))
-                (let t9 (or2 x y))
-                (let t10 (or2 x y))
-                (let x1 (var "x1"))
-                (let out (and2 x x1))
+                (let $x (var "x"))
+                (let $y (var "y"))
+                (let $t1 (or2 $x $y))
+                (let $t2 (or2 $x $y))
+                (let $t3 (or2 $x $y))
+                (let $t4 (or2 $x $y))
+                (let $t5 (or2 $x $y))
+                (let $t6 (or2 $x $y))
+                (let $t7 (or2 $x $y))
+                (let $t8 (or2 $x $y))
+                (let $t9 (or2 $x $y))
+                (let $t10 (or2 $x $y))
+                (let $x1 (var "x1"))
+                (let $out (and2 $x $x1))
                 "#,
             )
             .unwrap();
 
-        // `out` must equal the term it was bound to. With the name
+        // `$out` must equal the term it was bound to. With the name
         // collision, the last action was miscompiled as
-        // `(set (out) (and2 (x1) (x1)))`, so this check failed.
+        // `(set ($out) (and2 ($x1) ($x1)))`, so this check failed.
         egraph
             .parse_and_run_program(
                 None,
                 r#"
-                (check (= out (and2 (var "x") x1)))
+                (check (= $out (and2 (var "x") $x1)))
                 "#,
             )
             .unwrap();
