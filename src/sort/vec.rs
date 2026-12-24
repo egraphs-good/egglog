@@ -410,10 +410,10 @@ mod tests {
                 None,
                 r#"
             (sort IVec (Vec i64))
-            (let v0 (vec-empty))
-            (let v1 (vec-of 1 2 3 4))
-            (extract v0)
-            (extract v1)
+            (let $v0 (vec-empty))
+            (let $v1 (vec-of 1 2 3 4))
+            (extract $v0)
+            (extract $v1)
             "#,
             )
             .unwrap();
@@ -424,8 +424,8 @@ mod tests {
                 None,
                 &format!(
                     r#"
-                (check (= v0 {}))
-                (check (= v1 {}))
+                (check (= $v0 {}))
+                (check (= $v1 {}))
                 "#,
                     outputs[0], outputs[1],
                 ),

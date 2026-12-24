@@ -12,7 +12,7 @@
       ((union (Add a b) (Num (+ a b)))) :name "rw2")
 
 ;; 2 + 3
-(let start (Add 2 3))
+(let $start (Add 2 3))
 
 (run 2)
 

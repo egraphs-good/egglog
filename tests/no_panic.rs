@@ -41,9 +41,9 @@ fn malformed_sort_declarations_error() {
 fn partial_primitives_error_instead_of_panicking() {
     // Out-of-range / undefined primitive applications produce no value, so
     // extracting them errors gracefully instead of panicking.
-    assert_errs("(sort IV (Vec i64))(let v (vec-of 1 2 3))(extract (vec-set v 10 99))");
-    assert_errs("(sort IV (Vec i64))(let v (vec-of 1 2 3))(extract (vec-set v -1 99))");
-    assert_errs("(sort IV (Vec i64))(let v (vec-of 1 2 3))(extract (vec-remove v 10))");
+    assert_errs("(sort IV (Vec i64))(let $v (vec-of 1 2 3))(extract (vec-set $v 10 99))");
+    assert_errs("(sort IV (Vec i64))(let $v (vec-of 1 2 3))(extract (vec-set $v -1 99))");
+    assert_errs("(sort IV (Vec i64))(let $v (vec-of 1 2 3))(extract (vec-remove $v 10))");
     assert_errs("(extract (<< (bigint 5) -3))");
     assert_errs("(extract (>> (bigint 5) -3))");
     assert_errs("(extract (bigrat (bigint 1) (bigint 0)))");
@@ -57,7 +57,7 @@ fn partial_primitives_error_instead_of_panicking() {
 
 #[test]
 fn command_execution_errors() {
-    assert_errs("(sort Math)(constructor Num (i64) Math)(let x (Num 5))(extract x -1)");
+    assert_errs("(sort Math)(constructor Num (i64) Math)(let $x (Num 5))(extract $x -1)");
     assert_errs(
         r#"(datatype Math (Num i64))
            (rule ((= x (Num 1))) ((Num 2)) :name "r")
@@ -74,8 +74,8 @@ fn command_execution_errors() {
     );
     assert_errs(
         r#"(sort Math)(constructor Num (i64) Math)
-           (let y (Num 7))(delete (Num 7))
-           (output "/tmp/egglog_out_xyz.txt" y)"#,
+           (let $y (Num 7))(delete (Num 7))
+           (output "/tmp/egglog_out_xyz.txt" $y)"#,
     );
 }
 
@@ -112,8 +112,8 @@ fn multiset_index_with_primitive_function_does_not_panic() {
     assert_no_panic(
         &mut egraph,
         r#"(sort MS (MultiSet i64))
-           (let m (multiset-of 1 2))
-           (unstable-multiset-clear-index m (unstable-fn "multiset-count"))"#,
+           (let $m (multiset-of 1 2))
+           (unstable-multiset-clear-index $m (unstable-fn "multiset-count"))"#,
     );
 }
 

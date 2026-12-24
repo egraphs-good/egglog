@@ -39,7 +39,7 @@ fn proof_mode_command_macros_see_original_function_arities() {
             r#"
             (datatype Math (Num i64))
             (function score (Math) i64 :merge old)
-            (let x (Num 1))
+            (let $x (Num 1))
             "#,
         )
         .unwrap();

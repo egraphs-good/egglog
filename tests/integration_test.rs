@@ -190,10 +190,10 @@ fn add_daggy_example(egraph: &mut EGraph) {
                (Wide E)
                (Leaf i64)
              )
-             (let shared (Wide (Leaf 0)))
-             (let daggy (Pair shared shared))
-             (let treeish (Pair (Leaf 1) (Leaf 2)))
-             (union daggy treeish)
+             (let $shared (Wide (Leaf 0)))
+             (let $daggy (Pair $shared $shared))
+             (let $treeish (Pair (Leaf 1) (Leaf 2)))
+             (union $daggy $treeish)
              "#,
         )
         .unwrap();
@@ -277,8 +277,8 @@ fn test_simple_extract1() {
             None,
             r#"
              (datatype Op (Add i64 i64))
-             (let expr (Add 1 1))
-             (extract expr)"#,
+             (let $expr (Add 1 1))
+             (extract $expr)"#,
         )
         .unwrap();
     let CommandOutput::ExtractBest(_, cost, _) = outputs[0] else {
@@ -393,16 +393,16 @@ fn test_simple_extract2() {
                (BigStep Term :cost 10)
                (SmallStep Term :cost 1)
              )
-             (let t (Origin))
-             (let tb (BigStep t))
-             (let tbs (SmallStep tb))
-             (let ts (SmallStep t))
-             (let tss (SmallStep ts))
-             (let tsss (SmallStep tss))
-             (union tbs tsss)
-             (let tssss (SmallStep tsss))
-             (union tssss tb)
-             (extract tb)
+             (let $t (Origin))
+             (let $tb (BigStep $t))
+             (let $tbs (SmallStep $tb))
+             (let $ts (SmallStep $t))
+             (let $tss (SmallStep $ts))
+             (let $tsss (SmallStep $tss))
+             (union $tbs $tsss)
+             (let $tssss (SmallStep $tsss))
+             (union $tssss $tb)
+             (extract $tb)
              "#,
         )
         .unwrap();
@@ -427,11 +427,11 @@ fn test_simple_extract3() {
                (Broccoli bool :cost 3)
                (Carrot Fruit :cost 4)
              )
-             (let a (Apple 5))
-             (let o (Orange 3.14))
-             (let b (Broccoli true))
-             (let c (Carrot a))
-             (extract a)
+             (let $a (Apple 5))
+             (let $o (Orange 3.14))
+             (let $b (Broccoli true))
+             (let $c (Carrot $a))
+             (extract $a)
              "#,
         )
         .unwrap();
@@ -459,8 +459,8 @@ fn test_simple_extract4() {
         (datatype Bar
             (Barbar Foo)
         )
-        (let x (Barbar (Foobar)))
-        (extract x)
+        (let $x (Barbar (Foobar)))
+        (extract $x)
         "#,
         )
         .unwrap_err();
@@ -479,11 +479,11 @@ fn test_simple_extract5() {
              (datatype Foo
                 (Foobar i64)
              )
-             (let foobar (Foobar 42))
+             (let $foobar (Foobar 42))
              (datatype Bar
                 (Barfoo i64)
              )
-             (let barfoo (Barfoo 24))
+             (let $barfoo (Barfoo 24))
              (sort QuaVec (Vec i64))
              (sort QuaMap (Map QuaVec Foo))
              (function Quaz () QuaMap :no-merge)
@@ -540,27 +540,27 @@ fn test_simple_extract7() {
                 (baz)
             )
             (sort Mapsrt1 (Map i64 Foo))
-            (let map1 (map-insert (map-empty) 0 (bar)))
+            (let $map1 (map-insert (map-empty) 0 (bar)))
 
             (sort Mapsrt2 (Map bool Foo))
-            (let map2 (map-insert (map-empty) false (baz)))
-            ;(let map2b (map-insert (map-empty) false (bar)))
-            ;(union map2 map2b)
+            (let $map2 (map-insert (map-empty) false (baz)))
+            ;(let $map2b (map-insert (map-empty) false (bar)))
+            ;(union $map2 $map2b)
 
-            ;(extract map1)
-            ;(extract map2)
+            ;(extract $map1)
+            ;(extract $map2)
 
             ;(function toerr (Mapsrt2) Foo :no-merge)
 
-            ;(set (toerr map2) (bar))
+            ;(set (toerr $map2) (bar))
 
             (union (bar) (baz))
-            ; Also unions map1 and map2!?
+            ; Also unions $map1 and $map2!?
 
-            (extract map1)
-            (extract map2)
+            (extract $map1)
+            (extract $map2)
 
-            ;(extract (toerr map2))
+            ;(extract (toerr $map2))
 
              "#,
         )
@@ -621,17 +621,17 @@ fn test_simple_extract9() {
             (constructor barbar (Foo Foo) Foo :cost 2)
 
             (constructor groundedA (Foo) NodeA)
-            (let a (groundedA (barbar (bar) (bar))))
-            (let b (atob a))
-            (let c (btoc b))
-            (let a2 (ctoa c))
-            (let b2 (atob a2))
-            (let c2 (btoc b2))
-            (union a a2)
-            (union b b2)
-            (union c c2)
+            (let $a (groundedA (barbar (bar) (bar))))
+            (let $b (atob $a))
+            (let $c (btoc $b))
+            (let $a2 (ctoa $c))
+            (let $b2 (atob $a2))
+            (let $c2 (btoc $b2))
+            (union $a $a2)
+            (union $b $b2)
+            (union $c $c2)
 
-            (extract a)
+            (extract $a)
             "#,
         )
         .unwrap();
@@ -645,7 +645,7 @@ fn test_simple_extract9() {
         .parse_and_run_program(
             None,
             r#"
-            (extract b)
+            (extract $b)
             "#,
         )
         .unwrap();
@@ -659,7 +659,7 @@ fn test_simple_extract9() {
         .parse_and_run_program(
             None,
             r#"
-            (extract c)
+            (extract $c)
             "#,
         )
         .unwrap();
@@ -685,16 +685,16 @@ fn test_extract_variants1() {
                (BigStep Term :cost 10)
                (SmallStep Term :cost 1)
              )
-             (let t (Origin))
-             (let tb (BigStep t))
-             (let tbs (SmallStep tb))
-             (let ts (SmallStep t))
-             (let tss (SmallStep ts))
-             (let tsss (SmallStep tss))
-             (union tbs tsss)
-             (let tssss (SmallStep tsss))
-             (union tssss tb)
-             (extract tb 3)
+             (let $t (Origin))
+             (let $tb (BigStep $t))
+             (let $tbs (SmallStep $tb))
+             (let $ts (SmallStep $t))
+             (let $tss (SmallStep $ts))
+             (let $tsss (SmallStep $tss))
+             (union $tbs $tsss)
+             (let $tssss (SmallStep $tsss))
+             (union $tssss $tb)
+             (extract $tb 3)
              "#,
         )
         .unwrap();
@@ -843,7 +843,7 @@ const EXTRACTION_DEPENDENCY_CHAIN: &str = "
     (datatype Gate0 (Seed :cost 1)) (datatype Gate1 (Step1 Gate0 :cost 1))
     (datatype Gate2 (Step2 Gate1 :cost 1)) (datatype Gate3 (Step3 Gate2 :cost 1))
     (datatype Gate4 (Step4 Gate3 :cost 1)) (datatype Gate5 (Step5 Gate4 :cost 1))
-    (let gate (Step5 (Step4 (Step3 (Step2 (Step1 (Seed)))))))";
+    (let $gate (Step5 (Step4 (Step3 (Step2 (Step1 (Seed)))))))";
 const IMPROVED_CHILD: &str = "(Improve (Step5 (Step4 (Step3 (Step2 (Step1 (Seed)))))))";
 
 fn dependency_graph<const N: usize>(
@@ -879,11 +879,11 @@ fn tree_extractor_preserves_tied_parent_after_delayed_child_improvement() {
         "(datatype Child (Slow :cost 9) (Improve Gate5 :cost 0)
             (Cycle Child :cost 0) (Missing :unextractable))
         (datatype Root (Wrap Child) (Base))
-        (let child (Slow)) (union child (Improve gate)) (union child (Cycle child))
-        (let root (Wrap child)) (union root (Base))
-        (let unavailable (Missing)) (union unavailable (Cycle unavailable))
-        (let blocked (Wrap unavailable))",
-        ["child", "root", "unavailable", "blocked"],
+        (let $child (Slow)) (union $child (Improve $gate)) (union $child (Cycle $child))
+        (let $root (Wrap $child)) (union $root (Base))
+        (let $unavailable (Missing)) (union $unavailable (Cycle $unavailable))
+        (let $blocked (Wrap $unavailable))",
+        ["$child", "$root", "$unavailable", "$blocked"],
     );
     let max = DefaultCost::MAX;
     let ex = TreeExtractor::compute_costs_from_rootsorts(
@@ -938,9 +938,9 @@ fn tree_extractor_signed_cost_matches_reconstructed_tree() {
     let (graph, [(sort, value)]) = dependency_graph(
         "(datatype Child (Slow) (Improve Gate5) (Cycle Child))
         (datatype Root (Pair Child Child) (Base))
-        (let child (Slow)) (union child (Improve gate)) (union child (Cycle child))
-        (let root (Pair child child)) (union root (Base))",
-        ["root"],
+        (let $child (Slow)) (union $child (Improve $gate)) (union $child (Cycle $child))
+        (let $root (Pair $child $child)) (union $root (Base))",
+        ["$root"],
     );
     let ex = TreeExtractor::compute_costs_from_rootsorts(
         Some(vec![sort.clone()]),
@@ -974,13 +974,13 @@ fn tree_extractor_reschedules_nested_map_keys_with_captured_functions() {
         (sort Closure (UnstableFn (i64) Captured)) (sort Closures (Vec Closure))
         (sort NestedClosures (Vec Closures)) (sort ClosureMap (Map NestedClosures i64))
         (datatype Root (Hold ClosureMap :cost 1) (Base :cost 50))
-        (let captured (Slow)) (union captured (Improve gate))
-        (let good (unstable-fn "Target" captured (Fixed)))
-        (let bad (unstable-fn "Target" captured (Missing)))
-        (let good-map (map-insert (map-empty) (vec-of (vec-of good good)) 7))
-        (let bad-map (map-insert (map-empty) (vec-of (vec-of bad)) 7))
-        (let root (Hold good-map)) (union root (Hold bad-map)) (union root (Base))"#,
-        ["root", "good", "bad", "bad-map"],
+        (let $captured (Slow)) (union $captured (Improve $gate))
+        (let $good (unstable-fn "Target" $captured (Fixed)))
+        (let $bad (unstable-fn "Target" $captured (Missing)))
+        (let $good-map (map-insert (map-empty) (vec-of (vec-of $good $good)) 7))
+        (let $bad-map (map-insert (map-empty) (vec-of (vec-of $bad)) 7))
+        (let $root (Hold $good-map)) (union $root (Hold $bad-map)) (union $root (Base))"#,
+        ["$root", "$good", "$bad", "$bad-map"],
     );
     // Captured equality values are absent from the advertised container signature.
     assert!(!good.0.is_eq_container_sort());
@@ -1308,11 +1308,11 @@ fn test_subsume() {
           (Num i64))
 
         (rewrite (Add a b) (Add b a))
-        (let x (Add (Num 1) (Num 2)))
-        (let y (Add (Num 3) (Num 4)))
+        (let $x (Add (Num 1) (Num 2)))
+        (let $y (Add (Num 3) (Num 4)))
         (subsume (Add (Num 1) (Num 2)))
         (run 1)
-        (extract y 10)
+        (extract $y 10)
         "#,
         )
         .unwrap();
@@ -1325,11 +1325,11 @@ fn test_subsume() {
         .parse_and_run_program(
             None,
             r#"
-        ;; add something equal to x that can be extracted:
+        ;; add something equal to $x that can be extracted:
         (constructor otherConst () Math)
-        (let other (otherConst))
-        (union x other)
-        (extract x 10)
+        (let $other (otherConst))
+        (union $x $other)
+        (extract $x 10)
         "#,
         )
         .unwrap();
@@ -1610,7 +1610,7 @@ fn test_shadowing_query() {
 
 #[test]
 fn test_shadowing_push() {
-    let s = "(push) (let x 1) (pop) (let x 1)";
+    let s = "(push) (let $x 1) (pop) (let $x 1)";
     EGraph::default().parse_and_run_program(None, s).unwrap();
 }
 

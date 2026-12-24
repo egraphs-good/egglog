@@ -35,7 +35,7 @@ fn test_extraction_same_with_proof_mode() {
         ; distributivity
         (rewrite (Mul x (Add y z)) (Add (Mul x y) (Mul x z)))
 
-        (let expr (Mul (Add (Num 1) (Num 2)) (Num 3)))
+        (let $expr (Mul (Add (Num 1) (Num 2)) (Num 3)))
         (run 10)
     "#;
 
@@ -43,7 +43,7 @@ fn test_extraction_same_with_proof_mode() {
     let mut egraph_normal = EGraph::default();
     egraph_normal.parse_and_run_program(None, program).unwrap();
     let normal_output = egraph_normal
-        .parse_and_run_program(None, "(extract expr)")
+        .parse_and_run_program(None, "(extract $expr)")
         .unwrap();
     let normal_extracted = find_extract_best(&normal_output);
 
@@ -51,7 +51,7 @@ fn test_extraction_same_with_proof_mode() {
     let mut egraph_proofs = EGraph::new_with_proofs();
     egraph_proofs.parse_and_run_program(None, program).unwrap();
     let proofs_output = egraph_proofs
-        .parse_and_run_program(None, "(extract expr)")
+        .parse_and_run_program(None, "(extract $expr)")
         .unwrap();
     let proofs_extracted = find_extract_best(&proofs_output);
 
@@ -83,7 +83,7 @@ fn test_extraction_same_with_proof_mode_using_rule_macro() {
         ; Simplification rule that gives a unique result
         (rewrite (Add (Lit a) (Lit b)) (Lit (+ a b)))
 
-        (let x (Add (Lit 1) (Lit 2)))
+        (let $x (Add (Lit 1) (Lit 2)))
         (run 10)
     "#;
 
@@ -105,7 +105,7 @@ fn test_extraction_same_with_proof_mode_using_rule_macro() {
     }
 
     let normal_output = egraph_normal
-        .parse_and_run_program(None, "(extract x)")
+        .parse_and_run_program(None, "(extract $x)")
         .unwrap();
     let normal_extracted = find_extract_best(&normal_output);
 
@@ -129,7 +129,7 @@ fn test_extraction_same_with_proof_mode_using_rule_macro() {
 
     // Extract
     let proofs_output = egraph_proofs
-        .parse_and_run_program(None, "(extract x)")
+        .parse_and_run_program(None, "(extract $x)")
         .unwrap();
     let proofs_extracted = find_extract_best(&proofs_output);
 
@@ -150,31 +150,31 @@ fn test_extraction_same_with_proof_mode_using_rule_macro() {
 fn extraction_preserves_wide_rows_and_aliases_after_delayed_dependencies() {
     // A six-level dependency chain under a row with 18 mixed children, in all three encodings.
     let gate = "(Step5 (Step4 (Step3 (Step2 (Step1 (Seed))))))";
-    let row = r#"(Wide child1 1 false "row" (vec-of child1 child2 child1) child2 "tail" -1 true
-        (map-insert (map-empty) child1 1) (OtherLeaf false) 101 (OtherLeaf true) child1
-        (vec-of child1 child2 child1) false "end" (OtherLeaf false))"#;
+    let row = r#"(Wide $child1 1 false "row" (vec-of $child1 $child2 $child1) $child2 "tail" -1 true
+        (map-insert (map-empty) $child1 1) (OtherLeaf false) 101 (OtherLeaf true) $child1
+        (vec-of $child1 $child2 $child1) false "end" (OtherLeaf false))"#;
     let program = format!(
         r#"
         (datatype Gate0 (Seed :cost 1)) (datatype Gate1 (Step1 Gate0 :cost 1))
         (datatype Gate2 (Step2 Gate1 :cost 1)) (datatype Gate3 (Step3 Gate2 :cost 1))
         (datatype Gate4 (Step4 Gate3 :cost 1)) (datatype Gate5 (Step5 Gate4 :cost 1))
-        (let gate {gate})
+        (let $gate {gate})
         (datatype Child (ChildLeaf Gate5 i64 :cost 1) (Old :cost 100))
         (datatype Other (OtherLeaf bool :cost 1))
         (sort Children (Vec Child)) (sort ChildMap (Map Child i64))
         (datatype Root (Wide Child i64 bool String Children Child String i64 bool
             ChildMap Other i64 Other Child Children bool String Other :cost 1))
-        (let old (Old)) (let child0 (ChildLeaf gate 0)) (union old child0)
-        (let child1 (ChildLeaf gate 1)) (let child2 (ChildLeaf gate 2))
-        (let wide {row})
-        (extract wide) (extract wide 2) (extract old)"#
+        (let $old (Old)) (let $child0 (ChildLeaf $gate 0)) (union $old $child0)
+        (let $child1 (ChildLeaf $gate 1)) (let $child2 (ChildLeaf $gate 2))
+        (let $wide {row})
+        (extract $wide) (extract $wide 2) (extract $old)"#
     );
     let term = row
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
-        .replace("child2", &format!("(ChildLeaf {gate} 2)"))
-        .replace("child1", &format!("(ChildLeaf {gate} 1)"))
+        .replace("$child2", &format!("(ChildLeaf {gate} 2)"))
+        .replace("$child1", &format!("(ChildLeaf {gate} 1)"))
         .replace("map-insert (map-empty)", "map-of");
     let expected = [
         (Some(97), vec![term.clone()]),

@@ -11,15 +11,15 @@
 (function ms-count (Maths Math) i64 :merge (+ old new))
 (sort MSIndexFn (UnstableFn (Maths Math) i64))
 
-(let xs (multiset-of (Num 1) (Num 1) (Num 2)))
+(let $xs (multiset-of (Num 1) (Num 1) (Num 2)))
 
 (relation go ())
 (go)
 
 (rule ((go))
-      ((unstable-multiset-fill-index xs (unstable-fn "ms-count")))
+      ((unstable-multiset-fill-index $xs (unstable-fn "ms-count")))
       :unsafe-seminaive)
 (run 1)
 
-(check (= 2 (ms-count xs (Num 1))))
-(check (= 1 (ms-count xs (Num 2))))
+(check (= 2 (ms-count $xs (Num 1))))
+(check (= 1 (ms-count $xs (Num 2))))

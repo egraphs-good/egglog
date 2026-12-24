@@ -780,7 +780,7 @@ mod test {
           (Num i64))
         (relation Hit (i64))
         (relation IncludedHit (i64))
-        (let expr (Add (Mul (Num 0) (Num 1)) (Num 2)))
+        (let $expr (Add (Mul (Num 0) (Num 1)) (Num 2)))
         (rewrite (Mul (Num 0) x) (Num 0) :subsume :ruleset analysis)
         (rewrite (Add (Num 0) x) x :subsume :ruleset analysis)
         (rule ((= e (Add (Mul (Num a) x) (Num b)))) ((Hit a))
@@ -989,7 +989,7 @@ mod test {
                     (C)
                     (C)
                     (set (analysis) (C))
-                    (let alias (C))
+                    (let $alias (C))
                     (R)
                     (Hidden)
                     "#,
@@ -1126,7 +1126,7 @@ mod test {
                 (ruleset test)
                 (datatype E (backend))
                 (relation Seen (E))
-                (let root (backend))
+                (let $root (backend))
                 (rule ((= x (backend))) ((Seen x))
                       :ruleset test :name "see-backend")
                 "#,

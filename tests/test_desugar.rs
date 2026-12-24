@@ -54,7 +54,7 @@ fn test_desugar_includes() {
             .unwrap()
             .as_nanos()
     ));
-    std::fs::write(&file_path, "(datatype Math (Test))\n(let x (Test))\n").unwrap();
+    std::fs::write(&file_path, "(datatype Math (Test))\n(let $x (Test))\n").unwrap();
     let include_path = file_path.to_string_lossy().replace('\\', "/");
 
     // Test desugar with include
@@ -62,7 +62,7 @@ fn test_desugar_includes() {
         r#"
         (datatype Main (Test2))
         (include "{include_path}")
-        (let y (Test))
+        (let $y (Test))
     "#
     );
 

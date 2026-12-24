@@ -7,8 +7,8 @@
 
 ; --- 1. unstable-app over a pure primitive (`+`) works in a query.
 (sort IntFn (UnstableFn (i64 i64) i64))
-(let plus (unstable-fn "+"))
-(check (= (unstable-app plus 2 3) 5))
+(let $plus (unstable-fn "+"))
+(check (= (unstable-app $plus 2 3) 5))
 
 ; --- 1b. Primitive targets cover nullary, unary, Unit-returning, overloaded,
 ;     higher-order, container-specific, and merge-function contexts. The merge
@@ -41,13 +41,13 @@
 ; --- 2. unstable-app over a constructor in an action mints the eclass.
 (datatype Math (Num i64))
 (sort MathFn (UnstableFn (i64) Math))
-(let make (unstable-fn "Num"))
+(let $make (unstable-fn "Num"))
 ; Before the rule fires, (Num 99) does not exist.
 (fail (check (Num 99)))
 
 (relation Trigger ())
 (Trigger)
-(rule ((Trigger)) ((let $minted (unstable-app make 99))))
+(rule ((Trigger)) ((let minted (unstable-app $make 99))))
 (run 1)
 ; After the rule, (Num 99) exists in the e-graph.
 (check (Num 99))
@@ -59,7 +59,7 @@
 ;     producing the eclass the user asked for, so the call is
 ;     banned anywhere it can't mint. `(fail …)` here catches the
 ;     `Err` surfaced from `run_rules`.
-(fail (check (= (unstable-app make 42) (Num 42))))
+(fail (check (= (unstable-app $make 42) (Num 42))))
 ; And no eclass was minted along the way: `(Num 42)` still doesn't
 ; exist as a direct atom-level lookup either.
 (fail (check (Num 42)))
@@ -71,9 +71,9 @@
 ;     `Context::Full` with `:naive`.
 (function dbl (i64) i64 :no-merge)
 (set (dbl 7) 14)
-(let twice (unstable-fn "dbl"))
+(let $twice (unstable-fn "dbl"))
 (function dbl-out (i64) i64 :no-merge)
-(rule ((Trigger)) ((set (dbl-out 7) (unstable-app twice 7))) :naive)
+(rule ((Trigger)) ((set (dbl-out 7) (unstable-app $twice 7))) :naive)
 (run 1)
 (check (= (dbl-out 7) 14))
 
@@ -82,4 +82,4 @@
 ;     "untracked read" concern, so reading the existing row's value is sound.
 ;     In a default seminaive rule LHS the application context is `Context::Pure`,
 ;     so the same read would hit the runtime mismatch/panic path instead.
-(check (= (unstable-app twice 7) 14))
+(check (= (unstable-app $twice 7) 14))
